@@ -1,9 +1,86 @@
-use portal::Config;
-use std::env;
-use tracing::info;
-use eyre::{Result,Context};
+use std::{
+    env,
+    time::Duration,
+};
+use tracing::{info, warn};
+use eyre::{eyre, Result, Context};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use common::shutdown::wait_for_shutdown_signal;
+use sqlx::postgres::PgPoolOptions;
+use peyk::{
+    p2p::{go_public, P2PConfig},
+};
+use portal::admission::ToPipeline;
+use portal::bridge;
+
+pub async fn init(
+    db_url: String,
+    p2p_config: P2PConfig,
+    shutdown: CancellationToken
+) -> Result<()> {
+    // db
+    // sqlx::migrate!("./migrations").run(pool).await?;
+    let db_pool = PgPoolOptions::new()
+        .max_connections(50)
+        .acquire_timeout(Duration::from_secs(3))
+        .idle_timeout(Duration::from_secs(10))
+        .connect(&db_url)
+        .await?;
+    // networking
+    let swarm = go_public(p2p_config)?;
+    let blob_transfer_control = swarm.behaviour().blob_stream.new_control();
+    let (tx_swarm, rx_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
+    let (tx_handler, rx_handler) = mpsc::channel::<peyk::FromSwarm>(256);
+    let (tx_admission, rx_admission) = mpsc::channel::<ToPipeline>(16);
+
+    let (mut swarm_jh, mut pipeline_jh, mut bridge_jh) = tokio::try_join!(
+        peyk::process_swarm(swarm, rx_swarm, tx_handler, shutdown.clone()),
+        portal::run(
+            db_pool.clone(),
+            rx_admission,
+            rx_handler,
+            tx_swarm,
+            blob_transfer_control,
+            shutdown.clone()
+        ),
+        bridge::run(db_pool, tx_admission, shutdown.clone())
+    )?;
+    tokio::select! {
+        r = &mut swarm_jh => {
+            shutdown.cancel();
+            match r {
+                Ok(_) => {
+                    info!("Swarm task exited.");
+                    Ok(())
+                },
+                Err(e) => Err(eyre!("Swarm task panicked: {e:?}"))
+            }
+        },
+
+        r = &mut pipeline_jh => {
+            shutdown.cancel();
+            match r {
+                Ok(_) => {
+                    info!("Pipeline task exited.");
+                    Ok(())
+                },
+                Err(e) => Err(eyre!("Pipeline task panicked: {e:?}"))
+            }
+        },
+
+        r = &mut bridge_jh => {
+            shutdown.cancel();
+            match r {
+                Ok(_) => {
+                    info!("Bridge task exited.");
+                    Ok(())
+                },
+                Err(e) => Err(eyre!("Bridge task panicked: {e:?}"))
+            }
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,27 +88,28 @@ async fn main() -> Result<()> {
         .with_max_level(tracing::Level::DEBUG)
         .init();
     if let Err(e) = dotenvy::dotenv() {
-        eprintln!("not loading .env file: {e}");
+        warn!(error = %e, "Failed to load env file.");
     }
     info!("Loaded environment variables.");
-    let cfg = Config {
+    let p2p_config = P2PConfig {
         key_file: env::var("KEY_FILE").ok(),
         bootnode_peer_id: env::var("BOOTNODE_PEER_ID")
-            .with_context(|| "`BOOTNODE_PEER_ID` is missing")?,
+            .with_context(|| "`BOOTNODE_PEER_ID` environment variable is missing")?,
         bootnode_ip_addr: env::var("BOOTNODE_IP_ADDR")
-            .with_context(|| "`BOOTNODE_IP_ADDR` is missing")?,
+            .with_context(|| "`BOOTNODE_IP_ADDR` environment variable is missing")?,
         bootnode_port: env::var("BOOTNODE_PORT")
-            .with_context(|| "`BOOTNODE_PORT` is missing")?,
+            .with_context(|| "`BOOTNODE_PORT` environment variable is missing")?,
         external_ip_addr: env::var("EXTERNAL_IP_ADDR")
-            .with_context(|| "`EXTERNAL_IP_ADDR` is missing")?,
+            .with_context(|| "`EXTERNAL_IP_ADDR` environment variable is missing")?,
         external_port: env::var("EXTERNAL_PORT")
-            .with_context(|| "`EXTERNAL_PORT` is missing")?,
-        zone: env::var("ZONE").unwrap_or("ME".to_string()),
-        db_url: env::var("DATABASE_URL")
-            .with_context(|| "`DATABASE_URL` is missing")?,
+            .with_context(|| "`EXTERNAL_PORT` environment variable is missing")?,
+        zone: env::var("ZONE").unwrap_or("ME".to_string())
     };
+    let db_url =  env::var("DATABASE_URL")
+        .with_context(|| "`DATABASE_URL` environment variable is missing")?;
     let token = CancellationToken::new();
     tokio::spawn(wait_for_shutdown_signal(token.clone()));
-    portal::run(cfg, token).await?;
+    init(db_url, p2p_config, token).await?;
+
     Ok(())
 }

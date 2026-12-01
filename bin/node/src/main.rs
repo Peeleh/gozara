@@ -1,5 +1,5 @@
 use std::env;
-use tracing::info;
+use tracing::{info, warn};
 use eyre::{eyre, Result, Context};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
         .with_max_level(tracing::Level::DEBUG)
         .init();
     if let Err(e) = dotenvy::dotenv() {
-        eprintln!("not loading .env file: {e}");
+        warn!(error = %e, "Failed to load env file.");
     }
     info!("Loaded environment variables.");
     let p2p_config = P2PConfig {
