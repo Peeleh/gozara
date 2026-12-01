@@ -1,10 +1,7 @@
 use portal::Config;
 use std::env;
 use tracing::info;
-use eyre::{
-    Result,
-    Context
-};
+use eyre::{Result,Context};
 use tokio_util::sync::CancellationToken;
 use common::shutdown::wait_for_shutdown_signal;
 
