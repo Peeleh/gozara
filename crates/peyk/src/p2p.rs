@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    fs,
+    time::Duration,
+};
+use tracing::{info, warn};
 use libp2p::{
     core::{
         muxing::StreamMuxerBox,
@@ -24,6 +28,17 @@ use libp2p::{
 use libp2p_quic as quic;
 use eyre::Result;
 use crate::protocol;
+
+#[derive(Debug, Clone)]
+pub struct P2PConfig {
+    pub key_file: Option<String>,
+    pub bootnode_peer_id: String,
+    pub bootnode_ip_addr: String,
+    pub bootnode_port: String,
+    pub external_ip_addr: String,
+    pub external_port: String,
+    pub zone: String,
+}
 
 // prepare gossipsub behaviour
 fn prepare_gossipsub_behaviour(
@@ -126,5 +141,95 @@ pub fn setup_global_swarm(
         })?
         .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))
         .build();
+    Ok(swarm)
+}
+
+pub fn go_public(
+    config: P2PConfig
+) -> Result<Swarm<GlobalBehaviour>> {
+    // derive peer id
+    let local_key = {
+        if let Some(key_file) = config.key_file {
+            let bytes = fs::read(&key_file)?;
+            identity::Keypair::from_protobuf_encoding(&bytes)?
+        } else {
+            // Create a random key for ourselves
+            let new_key = identity::Keypair::generate_ed25519();
+            let bytes = new_key.to_protobuf_encoding().unwrap();
+            let key_file = "./key.secret";
+            let _bw = fs::write(key_file, bytes);
+            warn!(key_file = %key_file,
+                "No keys were supplied, so one is generated for you and saved to disk."
+            );
+            new_key
+        }
+    };
+    let mut swarm = setup_global_swarm(&local_key)?;
+    // listen on all interfaces
+    // ipv4
+    swarm.listen_on(
+        "/ip4/0.0.0.0/udp/20201/quic-v1".parse()?
+    )?;
+    swarm.listen_on(
+        "/ip4/0.0.0.0/tcp/20201".parse()?
+    )?;
+    // ipv6
+    // swarm.listen_on(
+    //     "/ip6/::/udp/20201/quic-v1".parse()?
+    // )?;
+    // swarm.listen_on(
+    //     "/ip6/::/tcp/20201".parse()?
+    // )?;
+    // gossip
+    // topic example: "gozara-me-zone" for the middle east zone
+    let topic = gossipsub::IdentTopic::new(format!("gozara-{}-zone", config.zone));
+    let _ = swarm
+        .behaviour_mut()
+        .gossipsub
+        .subscribe(&topic);
+
+    // init kademlia: get to know bootnode(s)
+    swarm.behaviour_mut()
+        .kademlia
+        .add_address(
+            &config.bootnode_peer_id.parse()?,
+            format!(
+                "/ip4/{}/tcp/20201",
+                config.bootnode_ip_addr
+            )
+            .parse()?
+        );
+    // initiate bootstrapping
+    match swarm.behaviour_mut().kademlia.bootstrap() {
+        Ok(query_id) => {
+            info!(
+                "Bootstrap is initiated, query id: {:?}",
+                query_id
+            );
+        },
+        Err(e) => {
+            info!(
+                "Bootstrap failed: {:?}",
+                e
+            );
+        }
+    };
+    // specify the external address
+    swarm.add_external_address(
+        format!(
+            "/ip4/{}/tcp/{}",
+            config.external_ip_addr,
+            config.external_port
+        )
+        .parse()?
+    );
+    swarm.add_external_address(
+        format!(
+            "/ip4/{}/udp/{}/quic-v1",
+            config.external_ip_addr,
+            config.external_port
+        )
+        .parse()?
+    );
     Ok(swarm)
 }

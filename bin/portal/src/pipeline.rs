@@ -63,6 +63,7 @@ struct Pipeline {
 }
 
 impl Pipeline {
+    
     fn new(
         db_pool: PgPool,
         tx_swarm: mpsc::Sender<ToSwarm>,
