@@ -16,8 +16,6 @@ libp2p-quic.workspace = true
 #libp2p-identify = "0.44.1"
 libp2p-stream.workspace = true
 eyre.workspace = true
-# indicatif = { version = "0.18", features = ["tokio"] }
-# async-trait.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tokio-util.workspace = true

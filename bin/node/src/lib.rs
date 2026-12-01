@@ -77,7 +77,6 @@ impl State {
         // todo
     }
 
-
     fn handle_incoming_push_request(
         &mut self,
         from: PeerId,
