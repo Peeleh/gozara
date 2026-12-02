@@ -4,56 +4,25 @@ use eyre::{eyre, Result, Context};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use common::shutdown::wait_for_shutdown_signal;
-// use sqlx::postgres::PgPoolOptions;
-use peyk::{
-    blob_transfer::{
-        self,
-        PULL_PROTOCOL, PUSH_PROTOCOL,
-    },
-    protocol::CHUNK_SIZE,
-    p2p::{go_public, P2PConfig},
-};
+use peyk::p2p::{go_public, P2PConfig};
 
 async fn init(
     db_url: String,
     config: P2PConfig,
     shutdown: CancellationToken
 ) -> Result<()> {
-    // db: todo
-    // sqlx::migrate!("./migrations").run(pool).await?;
-    // let db_pool = PgPoolOptions::new()
-    //     .max_connections(50)
-    //     .acquire_timeout(Duration::from_secs(3))
-    //     .idle_timeout(Duration::from_secs(10))
-    //     .connect(&db_url)
-    //     .await?;
     // networking
     let swarm = go_public(config)?;
-    let mut blob_transfer_control = swarm.behaviour().blob_stream.new_control();
-    let (tx_incoming_transfer, rx_incoming_transfer) = mpsc::channel(128);
-    let (tx_transfer_outcome, rx_transfer_outcome) = mpsc::channel(256);
-    blob_transfer::accept_pushes(
-        blob_transfer_control.accept(PUSH_PROTOCOL)?,
-        CHUNK_SIZE,
-        tx_incoming_transfer.clone(),
-        tx_transfer_outcome.clone()
-    );
-    blob_transfer::accept_pulls(
-        blob_transfer_control.accept(PULL_PROTOCOL)?,
-        tx_incoming_transfer,
-        tx_transfer_outcome.clone()
-    );
+    let control = swarm.behaviour().blob_stream.new_control();
     let (tx_to_swarm, rx_to_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
     let (tx_from_swarm, rx_from_swarm) = mpsc::channel::<peyk::FromSwarm>(256);
-
     let (mut swarm_jh, mut node_jh) = tokio::try_join!(
         peyk::process_swarm(swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
         node::run(
-            rx_incoming_transfer,
-            rx_transfer_outcome,
+            db_url,
+            control,
             rx_from_swarm,
             tx_to_swarm,
-            blob_transfer_control,
             shutdown.clone()
         ),
     )?;

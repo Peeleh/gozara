@@ -27,6 +27,7 @@ use peyk::{
         TIMEOUT_WINDOW,
         TransferPermit, TransferOutcome,
     },
+    protocol::CHUNK_SIZE,
     FromSwarm, ToSwarm,
 };
 
@@ -137,13 +138,33 @@ impl State {
 }
 
 pub async fn run(
-    mut rx_incoming_transfer: mpsc::Receiver<IncomingTransfer>,
-    mut rx_transfer_outcome: mpsc::Receiver<TransferOutcome>,
+    db_url: String,
+    mut blob_transfer_control: peyk::Control,
     mut rx_from_swarm: mpsc::Receiver<FromSwarm>,
     tx_to_swarm: mpsc::Sender<ToSwarm>,
-    blob_transfer_control: peyk::Control,
     shutdown: CancellationToken
 ) -> Result<tokio::task::JoinHandle<()>> {
+    // db: todo
+    // sqlx::migrate!("./migrations").run(pool).await?;
+    // let db_pool = PgPoolOptions::new()
+    //     .max_connections(50)
+    //     .acquire_timeout(Duration::from_secs(3))
+    //     .idle_timeout(Duration::from_secs(10))
+    //     .connect(&db_url)
+    //     .await?;
+    let (tx_incoming_transfer, mut rx_incoming_transfer) = mpsc::channel(128);
+    let (tx_transfer_outcome, mut rx_transfer_outcome) = mpsc::channel(256);
+    blob_transfer::accept_pushes(
+        blob_transfer_control.accept(PUSH_PROTOCOL)?,
+        CHUNK_SIZE,
+        tx_incoming_transfer.clone(),
+        tx_transfer_outcome.clone()
+    );
+    blob_transfer::accept_pulls(
+        blob_transfer_control.accept(PULL_PROTOCOL)?,
+        tx_incoming_transfer,
+        tx_transfer_outcome.clone()
+    );
     let mut state = State::new(
         tx_to_swarm,
         blob_transfer_control,
