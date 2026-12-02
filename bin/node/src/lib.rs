@@ -17,7 +17,6 @@ use libp2p::{
     kad::QueryId
 };
 // use sqlx::PgPool;
-
 use peyk::{
     blob_transfer::{
         self,
@@ -31,6 +30,18 @@ use peyk::{
     FromSwarm, ToSwarm,
 };
 
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub db_url: String,
+    // in GiB
+    pub storage_capacity: usize,
+    // chunks are saved here
+    pub storage_path: String,
+    // k concurrent inflight chunks download/uploads
+    pub download_allowance: usize,
+    pub upload_allowance: usize,
+}
+
 struct State {
     tx_to_swarm: mpsc::Sender<ToSwarm>,
 
@@ -43,14 +54,15 @@ struct State {
 
 impl State {
     fn new(
+        config: Config,
         tx_to_swarm: mpsc::Sender<ToSwarm>,
         blob_transfer_control: peyk::Control,
     ) -> Self {
         State {
             tx_to_swarm,
             blob_transfer_control,
-            download_permit: Arc::new(Semaphore::new(32)), // 32 * 4 = 128 MiB of inflight downloads
-            upload_permit: Arc::new(Semaphore::new(20)),   // 20 * 4 =  80 MiB of inflight uploads
+            download_permit: Arc::new(Semaphore::new(config.download_allowance)),
+            upload_permit: Arc::new(Semaphore::new(config.upload_allowance)),
         }
     }
 
@@ -138,7 +150,7 @@ impl State {
 }
 
 pub async fn run(
-    db_url: String,
+    config: Config,
     mut blob_transfer_control: peyk::Control,
     mut rx_from_swarm: mpsc::Receiver<FromSwarm>,
     tx_to_swarm: mpsc::Sender<ToSwarm>,
@@ -150,7 +162,7 @@ pub async fn run(
     //     .max_connections(50)
     //     .acquire_timeout(Duration::from_secs(3))
     //     .idle_timeout(Duration::from_secs(10))
-    //     .connect(&db_url)
+    //     .connect(&config.db_url)
     //     .await?;
     let (tx_incoming_transfer, mut rx_incoming_transfer) = mpsc::channel(128);
     let (tx_transfer_outcome, mut rx_transfer_outcome) = mpsc::channel(256);
@@ -166,6 +178,7 @@ pub async fn run(
         tx_transfer_outcome.clone()
     );
     let mut state = State::new(
+        config,
         tx_to_swarm,
         blob_transfer_control,
     );
