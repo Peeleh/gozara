@@ -811,7 +811,7 @@ pub async fn run(
                 hm = rx_handler.recv() => match hm {
                     Some(h_msg) => match h_msg {
                         // a gossip by storage providers
-                        FromSwarm::WouldStore(peer) => {
+                        FromSwarm::StorageHint(peer) => {
                             // todo: tackle flooding attacks
                             state.add_storage_hint(peer);
                         }

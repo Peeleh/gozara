@@ -30,6 +30,7 @@ use p2p::{GlobalBehaviour, GlobalBehaviourEvent};
 pub use libp2p_stream::Control;
 
 pub enum ToSwarm {
+    WouldStore,
     PublishManifest {
         blob_id: String,
         manifest: protocol::BlobManifest,
@@ -43,7 +44,7 @@ pub enum ToSwarm {
 
 // consumers handle inbound messages
 pub enum FromSwarm {
-    WouldStore(PeerId),
+    StorageHint(PeerId),
     Request {
         peer: PeerId,
         request_id: request_response::InboundRequestId,
@@ -75,11 +76,11 @@ pub async fn process_swarm(
     shutdown: CancellationToken,
 ) -> Result<JoinHandle<()>> {
     let jh = tokio::spawn(async move {
+        let storage_hint_topic = gossipsub::IdentTopic::new("topic:gozara/storage-hint");
         // to update kademlia tables
         let mut timer_peer_discovery = IntervalStream::new(
             interval(Duration::from_secs(60))
         ).fuse();
-
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => {
@@ -98,6 +99,16 @@ pub async fn process_swarm(
                 // ToSwarm messages
                 r = rx.recv() =>  match r {
                     Some(m) => match m {
+                        ToSwarm::WouldStore => {
+                            let g = bincode::serialize(&()).unwrap();
+                            if let Err(e) = swarm
+                                .behaviour_mut()
+                                .gossipsub
+                                .publish(storage_hint_topic.clone(), g)
+                            {
+                                debug!(error = %e, "Failed to gossip storage availability.");
+                            }
+                        }
                         ToSwarm::PublishManifest { blob_id, manifest, expires_at, tx_reply } => {
                             let value = match bincode::serialize(&manifest) {
                                 Ok(v) => v,
@@ -204,10 +215,10 @@ pub async fn process_swarm(
                         message,
                         ..
                     })) => {
-                        let Some(peer_id) = message.source else { continue };
+                        let Some(peer) = message.source else { continue };
                         match bincode::deserialize::<u8>(&message.data) {
                             Ok(_) => {
-                                let _ = tx_handler.try_send(FromSwarm::WouldStore(peer_id));
+                                let _ = tx_handler.try_send(FromSwarm::StorageHint(peer));
                             }
                             Err(e) => {
                                 debug!("Gossip message decode error: `{e:?}`");

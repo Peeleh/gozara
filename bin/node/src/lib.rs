@@ -34,22 +34,26 @@ use peyk::{
 pub struct Config {
     pub db_url: String,
     // in GiB
-    pub storage_capacity: usize,
+    pub storage_capacity: u32,
     // chunks are saved here
     pub storage_path: String,
     // k concurrent inflight chunks download/uploads
-    pub download_allowance: usize,
-    pub upload_allowance: usize,
+    pub download_allowance: u32,
+    pub upload_allowance: u32,
 }
 
 struct State {
+    storage_path: String,
+    // in KiB
+    storage_permit: Arc<Semaphore>,
+
     tx_to_swarm: mpsc::Sender<ToSwarm>,
 
     blob_transfer_control: peyk::Control,
 
     // to gate i/o usage
     download_permit: Arc<Semaphore>,
-    upload_permit: Arc<Semaphore>
+    upload_permit: Arc<Semaphore>,
 }
 
 impl State {
@@ -58,12 +62,20 @@ impl State {
         tx_to_swarm: mpsc::Sender<ToSwarm>,
         blob_transfer_control: peyk::Control,
     ) -> Self {
+        let storage_capacity_kib = (config.storage_capacity as u64 * 1_048_576) as usize;
         State {
+            storage_path: config.storage_path,
+            storage_permit: Arc::new(Semaphore::new(storage_capacity_kib)),
             tx_to_swarm,
             blob_transfer_control,
-            download_permit: Arc::new(Semaphore::new(config.download_allowance)),
-            upload_permit: Arc::new(Semaphore::new(config.upload_allowance)),
+            download_permit: Arc::new(Semaphore::new(config.download_allowance as usize)),
+            upload_permit: Arc::new(Semaphore::new(config.upload_allowance as usize)),
         }
+    }
+
+    fn can_store_more_chunks(&self) -> bool {
+        const ONE_CHUNK_KIB: usize = 2 << 12;
+        self.storage_permit.available_permits() >= ONE_CHUNK_KIB
     }
 
     async fn maintain(&mut self) {
@@ -192,13 +204,17 @@ pub async fn run(
                 },
                 // to advance blobs to completion
                 _i = timer_maintenance.tick() => {
+                    // gossip storage availability
+                    if state.can_store_more_chunks() {
+                        let _ = state.tx_to_swarm.try_send(ToSwarm::WouldStore);
+                    }
                     state.maintain().await;
                 },
                 // swarm handlers
                 hm = rx_from_swarm.recv() => match hm {
                     Some(h_msg) => match h_msg {
                         // a gossip by storage providers
-                        FromSwarm::WouldStore(peer) => {
+                        FromSwarm::StorageHint(peer) => {
                             // todo: replicate chunks
                         }
                         FromSwarm::Request { .. } => {}

@@ -45,10 +45,10 @@ const TAG_NO: u8 = 0;
 const TAG_YES: u8 = 1;
 
 /// rejection reason length: 256 bytes ~20 unicode words
-const MAX_REASON_LEN: usize = 1<<8;
+const MAX_REASON_LEN: usize = 1 << 8;
 
 /// 64kb buffer
-const IO_BUF_LEN: usize = 1<<16;
+const IO_BUF_LEN: usize = 1 << 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {

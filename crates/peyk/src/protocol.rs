@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use libp2p::PeerId;
 
 // each chunk is 4 MiB
-pub const CHUNK_SIZE: usize = 1<<22;
+pub const CHUNK_SIZE: usize = 1 << 22;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlobManifest {
