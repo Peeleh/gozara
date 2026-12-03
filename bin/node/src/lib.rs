@@ -1,8 +1,10 @@
 use std::{
+    fs,
+    time::SystemTime,
     mem,
     collections::{HashMap, BTreeMap, BTreeSet},
+    path::{PathBuf, Path},
     sync::Arc,
-    path::{PathBuf, Path}
 };
 use eyre::{eyre, Result};
 use tracing::{info, warn, debug};
@@ -17,6 +19,7 @@ use libp2p::{
     kad::QueryId
 };
 // use sqlx::PgPool;
+use common::BLOB_TTL;
 use peyk::{
     blob_transfer::{
         self,
@@ -43,7 +46,7 @@ pub struct Config {
 }
 
 struct State {
-    storage_path: String,
+    storage_path: PathBuf,
     // in KiB
     storage_permit: Arc<Semaphore>,
 
@@ -64,13 +67,41 @@ impl State {
     ) -> Self {
         let storage_capacity_kib = (config.storage_capacity as u64 * 1_048_576) as usize;
         State {
-            storage_path: config.storage_path,
+            storage_path: PathBuf::from(config.storage_path),
             storage_permit: Arc::new(Semaphore::new(storage_capacity_kib)),
             tx_to_swarm,
             blob_transfer_control,
             download_permit: Arc::new(Semaphore::new(config.download_allowance as usize)),
             upload_permit: Arc::new(Semaphore::new(config.upload_allowance as usize)),
         }
+    }
+
+    async fn delete_old_chunks(&mut self) -> Result<()> {
+        let now = SystemTime::now();
+        let max_ttl = Duration::from_secs(BLOB_TTL);
+        // todo: clean up the db
+        // clean up the disk
+        for entry in fs::read_dir(self.storage_path.as_path())? {
+            let entry = entry?;
+            let chunk_path = entry.path();
+            if !chunk_path.is_file() {
+                continue
+            }
+            let metadata = entry.metadata()?;
+            if let Ok(modified_on) = metadata.modified() {
+                if now.duration_since(modified_on).unwrap_or_default() > max_ttl {
+                    match fs::remove_file(&chunk_path) {
+                        Ok(_) => debug!(chunk = %chunk_path.display(), "Deleted with success."),
+                        Err(e) => debug!(chunk = %chunk_path.display(), error = %e,
+                            "Failed to delete."
+                        )
+                    };
+                }
+            }
+        }
+        // todo: release permits
+
+        Ok(())
     }
 
     fn can_store_more_chunks(&self) -> bool {
@@ -194,7 +225,9 @@ pub async fn run(
         tx_to_swarm,
         blob_transfer_control,
     );
+    let _ = state.delete_old_chunks();
     let mut timer_maintenance = interval(Duration::from_secs(10));
+    let mut timer_cleanup = interval(Duration::from_secs(600));
     let jh = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -202,8 +235,10 @@ pub async fn run(
                     info!("Received shutdown request.");
                     break
                 },
-                // to advance blobs to completion
-                _i = timer_maintenance.tick() => {
+                _ = timer_cleanup.tick() => {
+                    let _ = state.delete_old_chunks().await;
+                }
+                _ = timer_maintenance.tick() => {
                     // gossip storage availability
                     if state.can_store_more_chunks() {
                         let _ = state.tx_to_swarm.try_send(ToSwarm::WouldStore);

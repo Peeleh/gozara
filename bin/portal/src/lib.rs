@@ -25,6 +25,7 @@ use sqlx::PgPool;
 use crate::admission::{
     MAX_CHUNKS_PER_BLOB, CHUNK_SIZE, BASE_BLOB_PATH, ToPipeline,
 };
+use common::BLOB_TTL;
 use crate::blob::{
     LocalBlobContext, LocalBlob, LocalChunk, InflightPush,
     RemoteBlobContext, RemoteBlob, RemoteChunk, InflightPull
@@ -36,9 +37,6 @@ use peyk::{
     FromSwarm, ToSwarm,
     protocol::BlobManifest,
 };
-
-// one hour
-const MANIFEST_RECORD_TTL: u64 = 3600;
 
 // provider hints are valid for 5 minutes
 const STORAGE_PROVIDER_HINT_DECAY: u64 = 5 * 60;
@@ -195,7 +193,7 @@ impl State {
             blob_id: id.clone(),
             manifest: manifest.clone(),
             expires_at: Instant::now().checked_add(
-                Duration::from_secs(MANIFEST_RECORD_TTL)
+                Duration::from_secs(BLOB_TTL)
             ).unwrap_or(Instant::now()), // decay immediately
             tx_reply
         }).await {
