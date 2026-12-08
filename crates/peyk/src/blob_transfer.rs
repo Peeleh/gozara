@@ -370,12 +370,12 @@ async fn handle_incoming_push(
     peer: PeerId,
     max_payload_len: usize,
     tx: mpsc::Sender<IncomingTransfer>
-) -> Result<Option<Hash>, Hash> {
+) -> Result<Hash, Hash> {
     let expected_hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
             debug!(peer = %peer, error = %e, "Incoming push failed: read_hash.");
-            return Ok(None)
+            return Err(Hash::from_bytes([0u8; 32]))
         }
     };
     let hash_str = expected_hash.to_hex();
@@ -430,7 +430,7 @@ async fn handle_incoming_push(
         return Err(expected_hash)
     }
     finish(&mut stream, peer, Direction::Push).await;
-    Ok(Some(expected_hash))
+    Ok(expected_hash)
 }
 
 pub fn accept_pushes(
@@ -448,15 +448,13 @@ pub fn accept_pushes(
                     Duration::from_secs(TIMEOUT_WINDOW),
                     handle_incoming_push(stream, peer, max_payload_len, tx_incoming)
                 ).await {
-                    Ok(Ok(maybe_hash)) => {
-                        if let Some(hash) = maybe_hash {
-                            let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
-                                peer,
-                                hash,
-                                direction: Direction::Push,
-                                succeeded: true
-                            })).await;
-                        }
+                    Ok(Ok(hash)) => {
+                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
+                            peer,
+                            hash,
+                            direction: Direction::Push,
+                            succeeded: true
+                        })).await;
                     },
                     Ok(Err(hash)) => {
                         let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
@@ -479,12 +477,12 @@ async fn handle_incoming_pull(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     peer: PeerId,
     tx: mpsc::Sender<IncomingTransfer>
-) -> Result<Option<Hash>, Hash> {
+) -> Result<Hash, Hash> {
     let hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
             debug!(from = %peer, error = %e, "Incoming pull failed: read_hash.");
-            return Ok(None)
+            return Err(Hash::from_bytes([0u8; 32]))
         }
     };
     let (reply_tx, rx) = oneshot::channel();
@@ -517,7 +515,7 @@ async fn handle_incoming_pull(
         return Err(hash)
     }
     finish(&mut stream, peer, Direction::Pull).await;
-    Ok(Some(hash))
+    Ok(hash)
 }
 
 pub fn accept_pulls(
@@ -534,15 +532,13 @@ pub fn accept_pulls(
                     Duration::from_secs(TIMEOUT_WINDOW),
                     handle_incoming_pull(stream, peer, tx_incoming)
                 ).await {
-                    Ok(Ok(maybe_hash)) => {
-                        if let Some(hash) = maybe_hash {
-                            let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
-                                peer,
-                                hash,
-                                direction: Direction::Pull,
-                                succeeded: true
-                            })).await;
-                        }
+                    Ok(Ok(hash)) => {
+                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
+                            peer,
+                            hash,
+                            direction: Direction::Pull,
+                            succeeded: true
+                        })).await;
                     },
                     Ok(Err(hash)) => {
                         let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
