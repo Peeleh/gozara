@@ -370,12 +370,12 @@ async fn handle_incoming_push(
     peer: PeerId,
     max_payload_len: usize,
     tx: mpsc::Sender<IncomingTransfer>
-) -> Result<Hash, Hash> {
+) -> Result<Hash, Option<Hash>> {
     let expected_hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
             debug!(peer = %peer, error = %e, "Incoming push failed: read_hash.");
-            return Err(Hash::from_bytes([0u8; 32]))
+            return Err(None)
         }
     };
     let hash_str = expected_hash.to_hex();
@@ -383,7 +383,7 @@ async fn handle_incoming_push(
         Ok(l) => l,
         Err(e) => {
             debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: read_len.");
-            return Err(expected_hash)
+            return Err(Some(expected_hash))
         }
     };
     let (reply_tx, rx) = oneshot::channel();
@@ -394,11 +394,11 @@ async fn handle_incoming_push(
         reply_tx
     }).await.is_err() {
         let _ = write_rejection(&mut stream, "receiver is not available").await;
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     }
     let Some(push_permit) = rx.await.ok().flatten() else {
         let _ = write_rejection(&mut stream, "push refused").await;
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     };
     let Some(dir) = push_permit.path.parent() else {
         let reason = "internal error";
@@ -406,10 +406,10 @@ async fn handle_incoming_push(
         debug!(peer = %peer, chunk = %hash_str, path = %push_permit.path.display(),
             "Incoming push failed: no parent directory."
         );
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     };
     let Ok((actual_hash, temp_path)) = receive_to_temp(&mut stream, len, dir).await else {
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     };
     if actual_hash != expected_hash {
         let reason = format!("integrity check failed (got {actual_hash})");
@@ -417,17 +417,17 @@ async fn handle_incoming_push(
         debug!(expected = %hash_str, actual = %actual_hash.to_hex(),
             "Incoming push failed: hash mismatch."
         );
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     }
     if let Err(e) = persist(temp_path, &push_permit.path){
         debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: persist.");
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
         debug!(peer = %peer, chunk = %hash_str, error = %e,
             "Incoming push failed: write tag(yes)."
         );
-        return Err(expected_hash)
+        return Err(Some(expected_hash))
     }
     finish(&mut stream, peer, Direction::Push).await;
     Ok(expected_hash)
@@ -449,20 +449,22 @@ pub fn accept_pushes(
                     handle_incoming_push(stream, peer, max_payload_len, tx_incoming)
                 ).await {
                     Ok(Ok(hash)) => {
-                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
+                        let _ = tx_outcome.try_send(TransferOutcome::Incoming(Outcome {
                             peer,
                             hash,
                             direction: Direction::Push,
                             succeeded: true
-                        })).await;
+                        }));
                     },
-                    Ok(Err(hash)) => {
-                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
-                            peer,
-                            hash,
-                            direction: Direction::Push,
-                            succeeded: false
-                        })).await;
+                    Ok(Err(maybe_hash)) => {
+                        if let Some(hash) = maybe_hash {
+                            let _ = tx_outcome.try_send(TransferOutcome::Incoming(Outcome {
+                                peer,
+                                hash,
+                                direction: Direction::Push,
+                                succeeded: false
+                            }));
+                        }
                     }
                     Err(_) => {
                         debug!(from = %peer, "Incoming push failed: timeout.");
@@ -477,12 +479,12 @@ async fn handle_incoming_pull(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     peer: PeerId,
     tx: mpsc::Sender<IncomingTransfer>
-) -> Result<Hash, Hash> {
+) -> Result<Hash, Option<Hash>> {
     let hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
             debug!(from = %peer, error = %e, "Incoming pull failed: read_hash.");
-            return Err(Hash::from_bytes([0u8; 32]))
+            return Err(None)
         }
     };
     let (reply_tx, rx) = oneshot::channel();
@@ -495,24 +497,24 @@ async fn handle_incoming_pull(
     // No consumer, or one that drops the request unanswered, counts as "don't have it".
     let Some(pull_permit) = rx.await.ok().flatten() else {
         if stream.write_all(&[TAG_NO]).await.is_err() {
-            return Err(hash)
+            return Err(Some(hash))
         }
         finish(&mut stream, peer, Direction::Pull).await;
-        return Err(hash)
+        return Err(Some(hash))
     };
     let (file, len) = match open_for_send(&pull_permit.path).await {
         Ok((f, l)) => (f, l),
         Err(e) => {
             debug!(from = %peer, error = %e, "Incoming pull failed: open_for_send.");
-            return Err(hash)
+            return Err(Some(hash))
         }
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
         debug!(from = %peer, error = %e, "Incoming pull failed: write tag(yes).");
-        return Err(hash)
+        return Err(Some(hash))
     }
     if send_file(&mut stream, file, len).await.is_err() {
-        return Err(hash)
+        return Err(Some(hash))
     }
     finish(&mut stream, peer, Direction::Pull).await;
     Ok(hash)
@@ -533,20 +535,22 @@ pub fn accept_pulls(
                     handle_incoming_pull(stream, peer, tx_incoming)
                 ).await {
                     Ok(Ok(hash)) => {
-                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
+                        let _ = tx_outcome.try_send(TransferOutcome::Incoming(Outcome {
                             peer,
                             hash,
                             direction: Direction::Pull,
                             succeeded: true
-                        })).await;
+                        }));
                     },
-                    Ok(Err(hash)) => {
-                        let _ = tx_outcome.send(TransferOutcome::Incoming(Outcome {
-                            peer,
-                            hash,
-                            direction: Direction::Pull,
-                            succeeded: false
-                        })).await;
+                    Ok(Err(maybe_hash)) => {
+                        if let Some(hash) = maybe_hash {
+                            let _ = tx_outcome.try_send(TransferOutcome::Incoming(Outcome {
+                                peer,
+                                hash,
+                                direction: Direction::Pull,
+                                succeeded: false
+                            }));
+                        }
                     }
                     Err(_) => {
                         debug!(from = %peer, "Incoming pull failed: timeout.");
