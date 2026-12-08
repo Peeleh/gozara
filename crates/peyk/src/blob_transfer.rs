@@ -371,63 +371,66 @@ async fn handle_incoming_push(
     max_payload_len: usize,
     tx: mpsc::Sender<IncomingTransfer>
 ) -> Result<Option<Hash>, Hash> {
-    let expected = match read_hash(&mut stream).await {
+    let expected_hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
             debug!(peer = %peer, error = %e, "Incoming push failed: read_hash.");
             return Ok(None)
         }
     };
+    let hash_str = expected_hash.to_hex();
     let len = match read_len(&mut stream, max_payload_len).await {
         Ok(l) => l,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "Incoming push failed: read_len.");
-            return Ok(None)
+            debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: read_len.");
+            return Err(expected_hash)
         }
     };
     let (reply_tx, rx) = oneshot::channel();
     if tx.send(IncomingTransfer {
         from: peer,
-        hash: expected,
+        hash: expected_hash,
         direction: Direction::Push,
         reply_tx
     }).await.is_err() {
         let _ = write_rejection(&mut stream, "receiver is not available").await;
-        return Ok(None)
+        return Err(expected_hash)
     }
     let Some(push_permit) = rx.await.ok().flatten() else {
         let _ = write_rejection(&mut stream, "push refused").await;
-        return Ok(None)
+        return Err(expected_hash)
     };
     let Some(dir) = push_permit.path.parent() else {
         let reason = "internal error";
         let _ = write_rejection(&mut stream, reason).await;
-        debug!(peer = %peer, chunk = %expected.to_hex(), path = %push_permit.path.display(),
+        debug!(peer = %peer, chunk = %hash_str, path = %push_permit.path.display(),
             "Incoming push failed: no parent directory."
         );
-        return Err(expected)
+        return Err(expected_hash)
     };
-    let Ok((actual, temp_path)) = receive_to_temp(&mut stream, len, dir).await else {
-        return Err(expected)
+    let Ok((actual_hash, temp_path)) = receive_to_temp(&mut stream, len, dir).await else {
+        return Err(expected_hash)
     };
-    if actual != expected {
-        let reason = format!("integrity check failed (got {actual})");
+    if actual_hash != expected_hash {
+        let reason = format!("integrity check failed (got {actual_hash})");
         let _ = write_rejection(&mut stream, &reason).await;
-        debug!(expected = %expected.to_hex(), given = %actual.to_hex(),
+        debug!(expected = %hash_str, actual = %actual_hash.to_hex(),
             "Incoming push failed: hash mismatch."
         );
-        return Err(expected)
+        return Err(expected_hash)
     }
     if let Err(e) = persist(temp_path, &push_permit.path){
-        debug!(peer = %peer, error = %e, "Incoming push failed: persist.");
-        return Err(expected)
+        debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: persist.");
+        return Err(expected_hash)
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        debug!(peer = %peer, error = %e, "Incoming push failed: write tag(yes).");
-        return Err(expected)
+        debug!(peer = %peer, chunk = %hash_str, error = %e,
+            "Incoming push failed: write tag(yes)."
+        );
+        return Err(expected_hash)
     }
     finish(&mut stream, peer, Direction::Push).await;
-    Ok(Some(expected))
+    Ok(Some(expected_hash))
 }
 
 pub fn accept_pushes(
@@ -494,10 +497,10 @@ async fn handle_incoming_pull(
     // No consumer, or one that drops the request unanswered, counts as "don't have it".
     let Some(pull_permit) = rx.await.ok().flatten() else {
         if stream.write_all(&[TAG_NO]).await.is_err() {
-            return Ok(None)
+            return Err(hash)
         }
         finish(&mut stream, peer, Direction::Pull).await;
-        return Ok(None)
+        return Err(hash)
     };
     let (file, len) = match open_for_send(&pull_permit.path).await {
         Ok((f, l)) => (f, l),

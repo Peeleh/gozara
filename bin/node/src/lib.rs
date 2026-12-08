@@ -109,10 +109,6 @@ impl State {
         self.storage_permit.available_permits() >= ONE_CHUNK_KIB
     }
 
-    async fn maintain(&mut self) {
-        // todo
-    }
-
     async fn handle_incoming_transfer_outcome(
         &mut self,
         peer: PeerId,
@@ -237,13 +233,12 @@ pub async fn run(
                 },
                 _ = timer_cleanup.tick() => {
                     let _ = state.delete_old_chunks().await;
-                }
+                },
                 _ = timer_maintenance.tick() => {
                     // gossip storage availability
                     if state.can_store_more_chunks() {
                         let _ = state.tx_to_swarm.try_send(ToSwarm::WouldStore);
                     }
-                    state.maintain().await;
                 },
                 // swarm handlers
                 hm = rx_from_swarm.recv() => match hm {
