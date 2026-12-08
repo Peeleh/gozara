@@ -18,7 +18,11 @@ use libp2p::{
     PeerId,
     kad::QueryId
 };
-// use sqlx::PgPool;
+use chrono::{DateTime, Utc};
+use sqlx::{
+    PgPool,
+    postgres::PgPoolOptions
+};
 use common::BLOB_TTL;
 use peyk::{
     blob_transfer::{
@@ -40,12 +44,21 @@ pub struct Config {
     pub storage_capacity: u32,
     // chunks are saved here
     pub storage_path: String,
-    // k concurrent inflight chunks download/uploads
+    // k concurrent inflight chunk download/uploads
     pub download_allowance: u32,
     pub upload_allowance: u32,
 }
 
+#[derive(Debug)]
+struct Chunk {
+    hash: Hash,
+    path: PathBuf,
+    created_at: DateTime<Utc>
+}
+
 struct State {
+    db_pool: PgPool,
+
     storage_path: PathBuf,
     // in KiB
     storage_permit: Arc<Semaphore>,
@@ -62,11 +75,13 @@ struct State {
 impl State {
     fn new(
         config: Config,
+        db_pool: PgPool,
         tx_to_swarm: mpsc::Sender<ToSwarm>,
         blob_transfer_control: peyk::Control,
     ) -> Self {
         let storage_capacity_kib = (config.storage_capacity as u64 * 1_048_576) as usize;
         State {
+            db_pool,
             storage_path: PathBuf::from(config.storage_path),
             storage_permit: Arc::new(Semaphore::new(storage_capacity_kib)),
             tx_to_swarm,
@@ -109,6 +124,30 @@ impl State {
         self.storage_permit.available_permits() >= ONE_CHUNK_KIB
     }
 
+    async fn fetch_chunk_from_db(
+        &self,
+        hash: Hash
+    ) -> Option<Chunk> {
+        match sqlx::query!(
+            r#"SELECT path, created_at from node_chunks WHERE hash = $1"#,
+            hash.to_hex().to_string()
+        )
+        .fetch_optional(&self.db_pool)
+        .await
+        {
+            Ok(Some(row)) => Some(Chunk {
+                hash,
+                path: PathBuf::from(&row.path),
+                created_at: row.created_at
+            }),
+            Ok(None) => None,
+            Err(e) => {
+                warn!(chunk = %hash, error = %e, "Failed to fetch chunk from the DB.");
+                None
+            }
+        }
+    }
+
     async fn handle_incoming_transfer_outcome(
         &mut self,
         peer: PeerId,
@@ -129,36 +168,36 @@ impl State {
         // todo
     }
 
-    fn handle_incoming_push_request(
+    async fn handle_incoming_push_request(
         &mut self,
         from: PeerId,
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
-        debug!(hash = %hash.to_hex(), from = %from, "A new incoming push request.");
-
+        debug!(chunk = %hash, from = %from, "A new incoming push request.");
+        if self.fetch_chunk_from_db(hash).await.is_some() {
+            let _ = reply_tx.send(None);
+            debug!("Chunk already exists.");
+            return
+        };
         let Ok(permit) = self
             .download_permit
             .clone()
             .try_acquire_owned()
         else {
-            debug!(hash = %hash.to_hex(), from = %from, "Could not obtain a pull permit.");
+            debug!("Could not obtain a push permit.");
             let _ = reply_tx.send(None);
             return
         };
-        // let inflight = Some(InflightPull {
-        //     from,
-        //     created_at: Instant::now()
-        // });
         let _ = reply_tx.send(Some(
             TransferPermit {
-                path: PathBuf::from("."),
+                path: self.storage_path.as_path().join(hash.to_hex().to_string()),
                 permit
             }
         ));
     }
 
-    fn handle_incoming_pull_request(
+    async fn handle_incoming_pull_request(
         &mut self,
         from: PeerId,
         hash: Hash,
@@ -195,14 +234,14 @@ pub async fn run(
     tx_to_swarm: mpsc::Sender<ToSwarm>,
     shutdown: CancellationToken
 ) -> Result<tokio::task::JoinHandle<()>> {
-    // db: todo
+    // db
     // sqlx::migrate!("./migrations").run(pool).await?;
-    // let db_pool = PgPoolOptions::new()
-    //     .max_connections(50)
-    //     .acquire_timeout(Duration::from_secs(3))
-    //     .idle_timeout(Duration::from_secs(10))
-    //     .connect(&config.db_url)
-    //     .await?;
+    let db_pool = PgPoolOptions::new()
+        .max_connections(50)
+        .acquire_timeout(Duration::from_secs(3))
+        .idle_timeout(Duration::from_secs(10))
+        .connect(&config.db_url)
+        .await?;
     let (tx_incoming_transfer, mut rx_incoming_transfer) = mpsc::channel(128);
     let (tx_transfer_outcome, mut rx_transfer_outcome) = mpsc::channel(256);
     blob_transfer::accept_pushes(
@@ -218,6 +257,7 @@ pub async fn run(
     );
     let mut state = State::new(
         config,
+        db_pool,
         tx_to_swarm,
         blob_transfer_control,
     );
@@ -261,10 +301,10 @@ pub async fn run(
                 i = rx_incoming_transfer.recv() => match i {
                     Some(IncomingTransfer { from, hash, direction, reply_tx }) =>  match direction {
                         Direction::Pull => {
-                            state.handle_incoming_pull_request(from, hash, reply_tx);
+                            state.handle_incoming_pull_request(from, hash, reply_tx).await;
                         }
                         Direction::Push => {
-                            state.handle_incoming_push_request(from, hash, reply_tx);
+                            state.handle_incoming_push_request(from, hash, reply_tx).await;
                         }
                     }
                     None => {

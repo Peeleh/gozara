@@ -378,11 +378,10 @@ async fn handle_incoming_push(
             return Err(None)
         }
     };
-    let hash_str = expected_hash.to_hex();
     let len = match read_len(&mut stream, max_payload_len).await {
         Ok(l) => l,
         Err(e) => {
-            debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: read_len.");
+            debug!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed: read_len.");
             return Err(Some(expected_hash))
         }
     };
@@ -398,12 +397,12 @@ async fn handle_incoming_push(
     }
     let Some(push_permit) = rx.await.ok().flatten() else {
         let _ = write_rejection(&mut stream, "push refused").await;
-        return Err(Some(expected_hash))
+        return Err(None)
     };
     let Some(dir) = push_permit.path.parent() else {
         let reason = "internal error";
         let _ = write_rejection(&mut stream, reason).await;
-        debug!(peer = %peer, chunk = %hash_str, path = %push_permit.path.display(),
+        debug!(peer = %peer, chunk = %expected_hash, path = %push_permit.path.display(),
             "Incoming push failed: no parent directory."
         );
         return Err(Some(expected_hash))
@@ -414,17 +413,17 @@ async fn handle_incoming_push(
     if actual_hash != expected_hash {
         let reason = format!("integrity check failed (got {actual_hash})");
         let _ = write_rejection(&mut stream, &reason).await;
-        debug!(expected = %hash_str, actual = %actual_hash.to_hex(),
+        debug!(expected = %expected_hash, actual = %actual_hash.to_hex(),
             "Incoming push failed: hash mismatch."
         );
         return Err(Some(expected_hash))
     }
     if let Err(e) = persist(temp_path, &push_permit.path){
-        debug!(peer = %peer, chunk = %hash_str, error = %e, "Incoming push failed: persist.");
+        debug!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed: persist.");
         return Err(Some(expected_hash))
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        debug!(peer = %peer, chunk = %hash_str, error = %e,
+        debug!(peer = %peer, chunk = %expected_hash, error = %e,
             "Incoming push failed: write tag(yes)."
         );
         return Err(Some(expected_hash))
@@ -497,7 +496,7 @@ async fn handle_incoming_pull(
     // No consumer, or one that drops the request unanswered, counts as "don't have it".
     let Some(pull_permit) = rx.await.ok().flatten() else {
         if stream.write_all(&[TAG_NO]).await.is_err() {
-            return Err(Some(hash))
+            return Err(None)
         }
         finish(&mut stream, peer, Direction::Pull).await;
         return Err(Some(hash))
