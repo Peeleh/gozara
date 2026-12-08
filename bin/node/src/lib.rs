@@ -1,23 +1,18 @@
 use std::{
     fs,
     time::SystemTime,
-    mem,
-    collections::{HashMap, BTreeMap, BTreeSet},
-    path::{PathBuf, Path},
+    path::PathBuf,
     sync::Arc,
 };
-use eyre::{eyre, Result};
+use eyre::Result;
 use tracing::{info, warn, debug};
 use tokio::{
-    sync::{mpsc, oneshot, Semaphore, OwnedSemaphorePermit},
-    time::{Instant, Duration, interval},
+    sync::{mpsc, oneshot, Semaphore},
+    time::{Duration, interval},
 };
 use tokio_util::sync::CancellationToken;
 use blake3::Hash;
-use libp2p::{
-    PeerId,
-    kad::QueryId
-};
+use libp2p::PeerId;
 use chrono::{DateTime, Utc};
 use sqlx::{
     PgPool,
@@ -30,7 +25,6 @@ use peyk::{
         Direction, Outcome,
         IncomingTransfer,
         PULL_PROTOCOL, PUSH_PROTOCOL,
-        TIMEOUT_WINDOW,
         TransferPermit, TransferOutcome,
     },
     protocol::CHUNK_SIZE,
@@ -155,7 +149,28 @@ impl State {
         direction: Direction,
         succeeded: bool
     ) {
-        // todo
+        match direction {
+            Direction::Push => {
+                if !succeeded {
+                    debug!(chunk = %hash, from = %peer, "Incoming push failed.");
+                    return
+                }
+                let hash_str = hash.to_hex().to_string();
+                let chunk_path = self.storage_path.as_path().join(&hash_str);
+                if let Err(e) = sqlx::query!(
+                    r#"INSERT INTO node_chunks(hash, path) VALUES($1, $2)"#,
+                    hash_str,
+                    chunk_path.to_str().unwrap()
+                )
+                .execute(&self.db_pool)
+                .await {
+                    warn!(chunk = %hash, error = %e, "DB insert failed.");
+                }
+            }
+            Direction::Pull => {
+
+            }
+        }
     }
 
     async fn handle_outgoing_transfer_outcome(

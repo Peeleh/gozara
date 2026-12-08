@@ -381,7 +381,9 @@ async fn handle_incoming_push(
     let len = match read_len(&mut stream, max_payload_len).await {
         Ok(l) => l,
         Err(e) => {
-            debug!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed: read_len.");
+            debug!(peer = %peer, chunk = %expected_hash, error = %e,
+                "Incoming push failed: read_len."
+            );
             return Err(Some(expected_hash))
         }
     };
@@ -467,6 +469,7 @@ pub fn accept_pushes(
                     }
                     Err(_) => {
                         debug!(from = %peer, "Incoming push failed: timeout.");
+                        // todo: release the permit
                     }
                 }
             });
@@ -553,6 +556,7 @@ pub fn accept_pulls(
                     }
                     Err(_) => {
                         debug!(from = %peer, "Incoming pull failed: timeout.");
+                        // todo: release the permit
                     }
                 }
             });
