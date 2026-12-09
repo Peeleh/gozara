@@ -86,10 +86,22 @@ impl State {
     }
 
     async fn delete_old_chunks(&mut self) -> Result<()> {
+        // db
+        match sqlx::query!(
+            r#"
+            DELETE FROM node_chunks
+            WHERE created_at < NOW() - INTERVAL '1 hour'
+            "#
+        )
+            .execute(&self.db_pool)
+            .await
+        {
+            Ok(r) => debug!("DB clean up: `{}` chunks were dropped.", r.rows_affected()),
+            Err(e) => warn!("Could not clean up the DB.")
+        };
+        // disk
         let now = SystemTime::now();
         let max_ttl = Duration::from_secs(BLOB_TTL);
-        // todo: clean up the db
-        // clean up the disk
         for entry in fs::read_dir(self.storage_path.as_path())? {
             let entry = entry?;
             let chunk_path = entry.path();
