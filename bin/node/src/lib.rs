@@ -142,45 +142,35 @@ impl State {
         }
     }
 
-    async fn handle_incoming_transfer_outcome(
+    async fn handle_incoming_pull_request(
         &mut self,
-        peer: PeerId,
+        from: PeerId,
         hash: Hash,
-        direction: Direction,
-        succeeded: bool
+        reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
-        match direction {
-            Direction::Push => {
-                if !succeeded {
-                    debug!(chunk = %hash, from = %peer, "Incoming push failed.");
-                    return
-                }
-                let hash_str = hash.to_hex().to_string();
-                let chunk_path = self.storage_path.as_path().join(&hash_str);
-                if let Err(e) = sqlx::query!(
-                    r#"INSERT INTO node_chunks(hash, path) VALUES($1, $2)"#,
-                    hash_str,
-                    chunk_path.to_str().unwrap()
-                )
-                .execute(&self.db_pool)
-                .await {
-                    warn!(chunk = %hash, error = %e, "DB insert failed.");
-                }
+        debug!(chunk = %hash, from = %from, "A new incoming pull request.");
+        let Some(chunk) = self.fetch_chunk_from_db(hash).await else {
+            let _ = reply_tx.send(None);
+            debug!("No such chunk.");
+            return
+        };
+        let Ok(permit) = self
+            .upload_permit
+            .clone()
+            .try_acquire_owned()
+        else {
+            debug!("Could not obtain an upload permit.");
+            let _ = reply_tx.send(None);
+            return
+        };
+        let _ = reply_tx.send(Some(
+            TransferPermit {
+                path: chunk.path,
+                permit
             }
-            Direction::Pull => {
-
-            }
-        }
-    }
-
-    async fn handle_outgoing_transfer_outcome(
-        &mut self,
-        peer: PeerId,
-        hash: Hash,
-        direction: Direction,
-        succeeded: bool
-    ) {
-        // todo
+        ));
+        debug!("Chunk upload is initiated.");
+        // todo: accounting flow
     }
 
     async fn handle_incoming_push_request(
@@ -200,7 +190,7 @@ impl State {
             .clone()
             .try_acquire_owned()
         else {
-            debug!("Could not obtain a push permit.");
+            debug!("Could not obtain a download permit.");
             let _ = reply_tx.send(None);
             return
         };
@@ -212,33 +202,54 @@ impl State {
         ));
     }
 
-    async fn handle_incoming_pull_request(
+    async fn handle_incoming_pull_outcome(
         &mut self,
-        from: PeerId,
+        peer: PeerId,
         hash: Hash,
-        reply_tx: oneshot::Sender<Option<TransferPermit>>
+        succeeded: bool
     ) {
-        debug!(hash = %hash.to_hex(), from = %from, "A new incoming pull request.");
-
-        let Ok(permit) = self
-            .upload_permit
-            .clone()
-            .try_acquire_owned()
-        else {
-            debug!("Could not obtain a push permit.");
-            let _ = reply_tx.send(None);
+        if !succeeded {
+            debug!(chunk = %hash, from = %peer, "Incoming pull failed.");
             return
-        };
-        // *inflight = Some(InflightPush {
-        //     to: from,
-        //     created_at: Instant::now()
-        // });
-        let _ = reply_tx.send(Some(
-            TransferPermit {
-                path: PathBuf::from("."),
-                permit
-            }
-        ));
+        }
+        debug!(chunk = %hash, from = %peer, "Incoming pull succeeded.");
+        // todo: accounting flow
+    }
+
+    async fn handle_incoming_push_outcome(
+        &mut self,
+        peer: PeerId,
+        hash: Hash,
+        succeeded: bool
+    ) {
+        if !succeeded {
+            debug!(chunk = %hash, from = %peer, "Incoming push failed.");
+            return
+        }
+        let hash_str = hash.to_hex().to_string();
+        let chunk_path = self.storage_path.as_path().join(&hash_str);
+        if let Err(e) = sqlx::query!(
+            r#"INSERT INTO node_chunks(hash, path) VALUES($1, $2)"#,
+            hash_str,
+            chunk_path.to_str().unwrap()
+        )
+        .execute(&self.db_pool)
+        .await {
+            warn!(chunk = %hash, error = %e, "DB insert failed.");
+        }
+        debug!(chunk = %hash, from = %peer, saved_to = %chunk_path.as_path().display(),
+            "Incoming push succeeded."
+        );
+    }
+
+    async fn handle_outgoing_transfer_outcome(
+        &mut self,
+        peer: PeerId,
+        hash: Hash,
+        direction: Direction,
+        succeeded: bool
+    ) {
+        // todo
     }
 }
 
@@ -332,10 +343,17 @@ pub async fn run(
                     Some(outcome) => match outcome {
                         TransferOutcome::Incoming(
                             Outcome { peer, hash, direction, succeeded }
-                        ) => {
-                            state.handle_incoming_transfer_outcome(
-                                peer, hash, direction, succeeded
-                            ).await;
+                        ) => match direction {
+                            Direction::Pull => {
+                                state.handle_incoming_pull_outcome(
+                                    peer, hash, succeeded
+                                ).await;
+                            }
+                            Direction::Push => {
+                                state.handle_incoming_push_outcome(
+                                    peer, hash, succeeded
+                                ).await;
+                            }
                         }
                         TransferOutcome::Outgoing(
                             Outcome { peer, hash, direction, succeeded }
