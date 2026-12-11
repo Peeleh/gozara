@@ -1,5 +1,4 @@
 use std::{
-    fs,
     time::SystemTime,
     path::PathBuf,
     sync::Arc,
@@ -65,16 +64,23 @@ impl State {
         blob_transfer_control: peyk::Control,
     ) -> Self {
         // seed storage permit
-        let filled_slots = match sqlx::query!(r#"SELECT COUNT(id) FROM node_chunks"#)
+        let filled_slots = match sqlx::query!(r#"SELECT COUNT(*) FROM node_chunks"#)
             .fetch_one(&db_pool)
             .await
         {
             Ok(result) => result.count.unwrap_or_default(),
-            _ => 0i64
+            Err(e) => {
+                warn!("Failed to fetch total number of existing chunks from the DB.");
+                0i64
+            }
         };
-        const CHUNK_SIZE_IN_MIB: usize = CHUNK_SIZE.div_ceil(1024);
+        const CHUNK_SIZE_IN_MIB: usize = CHUNK_SIZE.div_ceil(1_048_576usize);
         let rem_storage_capacity_in_chunks =
-            (config.storage_capacity * 1024).div_ceil(CHUNK_SIZE_IN_MIB as u32) - (filled_slots as u32);
+            (config.storage_capacity * 1024)
+                .div_ceil(CHUNK_SIZE_IN_MIB as u32)
+                .checked_sub(filled_slots as u32)
+                .unwrap_or(256u32); // 1GiB
+
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
@@ -146,7 +152,7 @@ impl State {
             Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
-                debug!(error = %e, "DB error on chunk path fetch.");
+                debug!(error = %e, "DB error.");
                 return
             }
         };
@@ -154,13 +160,13 @@ impl State {
             let _ = reply_tx.send(None);
             debug!("Missing chunk.");
             return
-        };
-        if let Ok(_) = reply_tx.send(Some(
+        }
+        if reply_tx.send(Some(
             TransferPermit {
                 path: self.storage_path.as_path().join(&hash_str),
                 permit
             }
-        )) {
+        )).is_ok() {
             debug!("Chunk upload is initiated.");
             // todo: accounting flow
         }
@@ -187,7 +193,7 @@ impl State {
             Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
-                debug!(error = %e, "DB error on chunk path fetch.");
+                warn!(error = %e, "DB error.");
                 return
             }
         };
@@ -195,13 +201,13 @@ impl State {
             let _ = reply_tx.send(None);
             debug!("Chunk already exists.");
             return
-        };
-        if let Ok(_) = reply_tx.send(Some(
+        }
+        if reply_tx.send(Some(
             TransferPermit {
                 path: self.storage_path.as_path().join(&hash_str),
                 permit
             }
-        )) {
+        )).is_ok() {
             debug!("Chunk download is initiated.");
             // todo: accounting flow
         }
@@ -227,24 +233,24 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
+        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Incoming push outcome.");
         if !succeeded {
-            debug!(chunk = %hash, from = %peer, "Incoming push failed.");
             return
         }
         if let Err(e) = sqlx::query!(
-            r#"INSERT INTO node_chunks(hash) VALUES($1)"#,
+            r#"INSERT INTO node_chunks(hash) VALUES($1) ON CONFLICT DO NOTHING;"#,
             hash.to_hex().to_string(),
         )
         .execute(&self.db_pool)
         .await {
-            warn!(chunk = %hash, error = %e, "DB insert failed.");
+            warn!(error = %e, "DB insert failed.");
             let chunk_path = self.storage_path.as_path().join(hash.to_hex().to_string());
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                debug!(error = %e, "Failed to delete the `DB insert failed` file.");
+                warn!(error = %e, "Failed to delete the `DB insert failed` file.");
             }
             return
         }
-        debug!("Incoming push is safe and saved.");
+        debug!("Incoming push is safe to disk.");
     }
 
     async fn handle_outgoing_transfer_outcome(
@@ -286,7 +292,7 @@ pub async fn run(
         tx_incoming_transfer,
         tx_transfer_outcome.clone()
     );
-    let mut state = State::new(
+    let state = State::new(
         config,
         db_pool,
         tx_to_swarm,

@@ -48,7 +48,6 @@ const BLOB_STALE_DEADLINE: u64 = 30 * 60;
 
 const MANIFEST_LOOKUP_DEADLINE: u64 = 5 * 60;
 
-#[derive(Debug, Clone)]
 pub struct Config {
     pub db_url: String,
     // in GiB
