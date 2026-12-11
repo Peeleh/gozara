@@ -18,7 +18,6 @@ use sqlx::{
     PgPool,
     postgres::PgPoolOptions
 };
-use common::BLOB_TTL;
 use peyk::{
     blob_transfer::{
         self,
@@ -86,41 +85,21 @@ impl State {
     }
 
     async fn delete_old_chunks(&mut self) -> Result<()> {
-        // db
-        match sqlx::query!(
+        let to_be_deleted_files = sqlx::query_scalar!(
             r#"
             DELETE FROM node_chunks
             WHERE created_at < NOW() - INTERVAL '1 hour'
+            RETURNING path
             "#
         )
-            .execute(&self.db_pool)
-            .await
-        {
-            Ok(r) => debug!("DB clean up: `{}` chunks were dropped.", r.rows_affected()),
-            Err(e) => warn!("Could not clean up the DB.")
-        };
-        // disk
-        let now = SystemTime::now();
-        let max_ttl = Duration::from_secs(BLOB_TTL);
-        for entry in fs::read_dir(self.storage_path.as_path())? {
-            let entry = entry?;
-            let chunk_path = entry.path();
-            if !chunk_path.is_file() {
-                continue
-            }
-            let metadata = entry.metadata()?;
-            if let Ok(modified_on) = metadata.modified() {
-                if now.duration_since(modified_on).unwrap_or_default() > max_ttl {
-                    match fs::remove_file(&chunk_path) {
-                        Ok(_) => debug!(chunk = %chunk_path.display(), "Deleted with success."),
-                        Err(e) => debug!(chunk = %chunk_path.display(), error = %e,
-                            "Failed to delete."
-                        )
-                    };
-                }
+            .fetch_all(&self.db_pool)
+            .await?;
+        for path in to_be_deleted_files.iter() {
+            if let Err(e) = fs::remove_file(path) {
+                debug!(file = %path, error = %e, "Deletion failed.");
             }
         }
-        // todo: release permits
+        // todo: check for any dangling permits
 
         Ok(())
     }
@@ -248,6 +227,7 @@ impl State {
         .execute(&self.db_pool)
         .await {
             warn!(chunk = %hash, error = %e, "DB insert failed.");
+            return
         }
         debug!(chunk = %hash, from = %peer, saved_to = %chunk_path.as_path().display(),
             "Incoming push succeeded."
@@ -299,7 +279,6 @@ pub async fn run(
         tx_to_swarm,
         blob_transfer_control,
     );
-    let _ = state.delete_old_chunks();
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
     let jh = tokio::spawn(async move {
