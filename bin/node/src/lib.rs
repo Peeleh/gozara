@@ -13,7 +13,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use blake3::Hash;
 use libp2p::PeerId;
-use chrono::{DateTime, Utc};
 use sqlx::{
     PgPool,
     postgres::PgPoolOptions
@@ -46,7 +45,7 @@ struct State {
     db_pool: PgPool,
 
     storage_path: PathBuf,
-    // in KiB
+    // in #chunks
     storage_permit: Arc<Semaphore>,
 
     tx_to_swarm: mpsc::Sender<ToSwarm>,
@@ -59,17 +58,27 @@ struct State {
 }
 
 impl State {
-    fn new(
+    async fn new(
         config: Config,
         db_pool: PgPool,
         tx_to_swarm: mpsc::Sender<ToSwarm>,
         blob_transfer_control: peyk::Control,
     ) -> Self {
-        let storage_capacity_kib = (config.storage_capacity as u64 * 1_048_576) as usize;
+        // seed storage permit
+        let filled_slots = match sqlx::query!(r#"SELECT COUNT(id) from node_chunks"#)
+            .fetch_one(&db_pool)
+            .await
+        {
+            Ok(result) => result.count.unwrap_or_default(),
+            _ => 0i64
+        };
+        const CHUNK_SIZE_IN_MIB: usize = CHUNK_SIZE.div_ceil(1024);
+        let rem_storage_capacity_in_chunks =
+            (config.storage_capacity * 1024).div_ceil(CHUNK_SIZE_IN_MIB as u32) - (filled_slots as u32);
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
-            storage_permit: Arc::new(Semaphore::new(storage_capacity_kib)),
+            storage_permit: Arc::new(Semaphore::new(rem_storage_capacity_in_chunks as usize)),
             tx_to_swarm,
             blob_transfer_control,
             download_permit: Arc::new(Semaphore::new(config.download_allowance as usize)),
@@ -98,8 +107,7 @@ impl State {
     }
 
     fn can_store_more_chunks(&self) -> bool {
-        const CHUNK_SIZE_IN_KIB: usize = CHUNK_SIZE * 1024usize;
-        self.storage_permit.available_permits() >= CHUNK_SIZE_IN_KIB
+        self.storage_permit.available_permits() >= 0
     }
 
     async fn fetch_chunk_path_from_db(
@@ -283,7 +291,7 @@ pub async fn run(
         db_pool,
         tx_to_swarm,
         blob_transfer_control,
-    );
+    ).await;
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
     let jh = tokio::spawn(async move {
