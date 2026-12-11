@@ -98,8 +98,8 @@ impl State {
     }
 
     fn can_store_more_chunks(&self) -> bool {
-        const ONE_CHUNK_KIB: usize = 2 << 12;
-        self.storage_permit.available_permits() >= ONE_CHUNK_KIB
+        const CHUNK_SIZE_IN_KIB: usize = CHUNK_SIZE * 1024usize;
+        self.storage_permit.available_permits() >= CHUNK_SIZE_IN_KIB
     }
 
     async fn fetch_chunk_path_from_db(

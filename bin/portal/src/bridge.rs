@@ -28,11 +28,12 @@ use mti::prelude::{V7, MagicTypeId, MagicTypeIdExt};
 use sqlx::postgres::PgPool;
 use crate::blake3_wrapper::Blake3;
 use crate::admission::{
-    MAX_BLOB_SIZE, CHUNK_SIZE,
+    MAX_BLOB_SIZE,
     TOTAL_CHUNK_BUDGET,
     BlobStatus,
     ToPipeline,
 };
+use peyk::protocol::CHUNK_SIZE;
 
 // max silence between frames
 const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);

@@ -23,7 +23,7 @@ use libp2p::{
 };
 use sqlx::PgPool;
 use crate::admission::{
-    MAX_CHUNKS_PER_BLOB, CHUNK_SIZE, ToPipeline,
+    MAX_CHUNKS_PER_BLOB, ToPipeline,
 };
 use common::BLOB_TTL;
 use crate::blob::{
@@ -35,7 +35,7 @@ use peyk::{
         self, Direction, TransferOutcome, Outcome, TIMEOUT_WINDOW
     },
     FromSwarm, ToSwarm,
-    protocol::BlobManifest,
+    protocol::{BlobManifest, CHUNK_SIZE},
 };
 
 // provider hints are valid for 5 minutes

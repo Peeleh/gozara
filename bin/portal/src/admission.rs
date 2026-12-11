@@ -1,9 +1,6 @@
 use blake3::Hash;
 use tokio::sync::OwnedSemaphorePermit;
 
-// each chunk is 4 MiB
-pub const CHUNK_SIZE: usize = 1 << 22;
-
 // each permit = 4 MiB, in total 16 GiB worth of disk pressure
 pub const TOTAL_CHUNK_BUDGET: usize = 1 << 12;
 
