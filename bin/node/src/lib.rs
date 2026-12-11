@@ -65,7 +65,7 @@ impl State {
         blob_transfer_control: peyk::Control,
     ) -> Self {
         // seed storage permit
-        let filled_slots = match sqlx::query!(r#"SELECT COUNT(id) from node_chunks"#)
+        let filled_slots = match sqlx::query!(r#"SELECT COUNT(id) FROM node_chunks"#)
             .fetch_one(&db_pool)
             .await
         {
@@ -86,19 +86,20 @@ impl State {
         }
     }
 
-    async fn delete_old_chunks(&mut self) -> Result<()> {
-        let to_be_deleted_files = sqlx::query_scalar!(
+    async fn delete_old_chunks(&self) -> Result<()> {
+        let to_be_deleted_chunks = sqlx::query_scalar!(
             r#"
             DELETE FROM node_chunks
             WHERE created_at < NOW() - INTERVAL '1 hour'
-            RETURNING path
+            RETURNING hash
             "#
         )
             .fetch_all(&self.db_pool)
             .await?;
-        for path in to_be_deleted_files.iter() {
-            if let Err(e) = tokio::fs::remove_file(path).await {
-                debug!(file = %path, error = %e, "Deletion failed.");
+        for hash in to_be_deleted_chunks.iter() {
+            let chunk_path = self.storage_path.as_path().join(hash);
+            if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
+                debug!(file = %chunk_path.display(), error = %e, "Deletion failed.");
             }
         }
         // todo: check for any dangling permits
@@ -110,23 +111,22 @@ impl State {
         self.storage_permit.available_permits() > 0
     }
 
-    async fn fetch_chunk_path_from_db(
+    async fn chunk_exists(
         &self,
-        hash: Hash
-    ) -> Result<Option<PathBuf>> {
-        let maybe_chunk_path = sqlx::query!(
-            r#"SELECT path, created_at from node_chunks WHERE hash = $1"#,
-            hash.to_hex().to_string()
+        hash: &str
+    ) -> Result<bool> {
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM node_chunks WHERE hash = $1) AS "exists!:bool""#,
+            hash
         )
-        .fetch_optional(&self.db_pool)
-        .await?
-        .map(|row| PathBuf::from(&row.path));
+        .fetch_one(&self.db_pool)
+        .await?;
 
-        Ok(maybe_chunk_path)
+        Ok(exists)
     }
 
     async fn handle_incoming_pull_request(
-        &mut self,
+        &self,
         from: PeerId,
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
@@ -141,31 +141,33 @@ impl State {
             let _ = reply_tx.send(None);
             return
         };
-        let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
-            Ok(p) => p,
+        let hash_str = hash.to_hex().to_string();
+        let chunk_exists = match self.chunk_exists(&hash_str).await {
+            Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
                 debug!(error = %e, "DB error on chunk path fetch.");
                 return
             }
         };
-        let Some(chunk_path) = maybe_chunk_path else {
+        if !chunk_exists {
             let _ = reply_tx.send(None);
             debug!("Missing chunk.");
             return
         };
-        let _ = reply_tx.send(Some(
+        if let Ok(_) = reply_tx.send(Some(
             TransferPermit {
-                path: chunk_path,
+                path: self.storage_path.as_path().join(&hash_str),
                 permit
             }
-        ));
-        debug!("Chunk upload is initiated.");
-        // todo: accounting flow
+        )) {
+            debug!("Chunk upload is initiated.");
+            // todo: accounting flow
+        }
     }
 
     async fn handle_incoming_push_request(
-        &mut self,
+        &self,
         from: PeerId,
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
@@ -180,29 +182,33 @@ impl State {
             let _ = reply_tx.send(None);
             return
         };
-        let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
-            Ok(p) => p,
+        let hash_str = hash.to_hex().to_string();
+        let chunk_exists = match self.chunk_exists(&hash_str).await {
+            Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
                 debug!(error = %e, "DB error on chunk path fetch.");
                 return
             }
         };
-        if maybe_chunk_path.is_some() {
+        if chunk_exists {
             let _ = reply_tx.send(None);
             debug!("Chunk already exists.");
             return
         };
-        let _ = reply_tx.send(Some(
+        if let Ok(_) = reply_tx.send(Some(
             TransferPermit {
-                path: self.storage_path.as_path().join(hash.to_hex().to_string()),
+                path: self.storage_path.as_path().join(&hash_str),
                 permit
             }
-        ));
+        )) {
+            debug!("Chunk download is initiated.");
+            // todo: accounting flow
+        }
     }
 
     async fn handle_incoming_pull_outcome(
-        &mut self,
+        &self,
         peer: PeerId,
         hash: Hash,
         succeeded: bool
@@ -216,7 +222,7 @@ impl State {
     }
 
     async fn handle_incoming_push_outcome(
-        &mut self,
+        &self,
         peer: PeerId,
         hash: Hash,
         succeeded: bool
@@ -225,30 +231,24 @@ impl State {
             debug!(chunk = %hash, from = %peer, "Incoming push failed.");
             return
         }
-        let hash_str = hash.to_hex().to_string();
-        let chunk_path = self.storage_path.as_path().join(&hash_str);
         if let Err(e) = sqlx::query!(
-            r#"INSERT INTO node_chunks(hash, path) VALUES($1, $2)"#,
-            hash_str,
-            chunk_path.to_str().unwrap()
+            r#"INSERT INTO node_chunks(hash) VALUES($1)"#,
+            hash.to_hex().to_string(),
         )
         .execute(&self.db_pool)
         .await {
             warn!(chunk = %hash, error = %e, "DB insert failed.");
+            let chunk_path = self.storage_path.as_path().join(hash.to_hex().to_string());
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                debug!(error = %e, path = %chunk_path.display(),
-                    "Failed to delete the `DB insert failed` file."
-                );
+                debug!(error = %e, "Failed to delete the `DB insert failed` file.");
             }
             return
         }
-        debug!(chunk = %hash, from = %peer, saved_to = %chunk_path.as_path().display(),
-            "Incoming push succeeded."
-        );
+        debug!("Incoming push is safe and saved.");
     }
 
     async fn handle_outgoing_transfer_outcome(
-        &mut self,
+        &self,
         peer: PeerId,
         hash: Hash,
         direction: Direction,
