@@ -97,7 +97,7 @@ impl State {
             .fetch_all(&self.db_pool)
             .await?;
         for path in to_be_deleted_files.iter() {
-            if let Err(e) = fs::remove_file(path) {
+            if let Err(e) = tokio::fs::remove_file(path).await {
                 debug!(file = %path, error = %e, "Deletion failed.");
             }
         }
@@ -107,7 +107,7 @@ impl State {
     }
 
     fn can_store_more_chunks(&self) -> bool {
-        self.storage_permit.available_permits() >= 0
+        self.storage_permit.available_permits() > 0
     }
 
     async fn fetch_chunk_path_from_db(
@@ -132,6 +132,15 @@ impl State {
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
         debug!(chunk = %hash, from = %from, "A new incoming pull request.");
+        let Ok(permit) = self
+            .upload_permit
+            .clone()
+            .try_acquire_owned()
+        else {
+            debug!("Could not obtain an upload permit.");
+            let _ = reply_tx.send(None);
+            return
+        };
         let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
             Ok(p) => p,
             Err(e) => {
@@ -143,15 +152,6 @@ impl State {
         let Some(chunk_path) = maybe_chunk_path else {
             let _ = reply_tx.send(None);
             debug!("Missing chunk.");
-            return
-        };
-        let Ok(permit) = self
-            .upload_permit
-            .clone()
-            .try_acquire_owned()
-        else {
-            debug!("Could not obtain an upload permit.");
-            let _ = reply_tx.send(None);
             return
         };
         let _ = reply_tx.send(Some(
@@ -171,6 +171,15 @@ impl State {
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
         debug!(chunk = %hash, from = %from, "A new incoming push request.");
+        let Ok(permit) = self
+            .download_permit
+            .clone()
+            .try_acquire_owned()
+        else {
+            debug!("Could not obtain a download permit.");
+            let _ = reply_tx.send(None);
+            return
+        };
         let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
             Ok(p) => p,
             Err(e) => {
@@ -182,15 +191,6 @@ impl State {
         if maybe_chunk_path.is_some() {
             let _ = reply_tx.send(None);
             debug!("Chunk already exists.");
-            return
-        };
-        let Ok(permit) = self
-            .download_permit
-            .clone()
-            .try_acquire_owned()
-        else {
-            debug!("Could not obtain a download permit.");
-            let _ = reply_tx.send(None);
             return
         };
         let _ = reply_tx.send(Some(
@@ -235,7 +235,7 @@ impl State {
         .execute(&self.db_pool)
         .await {
             warn!(chunk = %hash, error = %e, "DB insert failed.");
-            if let Err(e) = fs::remove_file(&chunk_path) {
+            if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
                 debug!(error = %e, path = %chunk_path.display(),
                     "Failed to delete the `DB insert failed` file."
                 );
