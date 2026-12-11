@@ -23,7 +23,7 @@ use libp2p::{
 };
 use sqlx::PgPool;
 use crate::admission::{
-    MAX_CHUNKS_PER_BLOB, ToPipeline,
+    MAX_CHUNKS_PER_BLOB, ToPortal,
 };
 use common::BLOB_TTL;
 use crate::blob::{
@@ -798,7 +798,7 @@ impl State {
 pub async fn run(
     config: Config,
     db_pool: PgPool,
-    mut rx_admission: mpsc::Receiver<ToPipeline>,
+    mut rx_admission: mpsc::Receiver<ToPortal>,
     mut rx_handler: mpsc::Receiver<FromSwarm>,
     tx_swarm: mpsc::Sender<ToSwarm>,
     blob_transfer_control: peyk::Control,
@@ -854,11 +854,11 @@ pub async fn run(
                 r = rx_admission.recv() => match r {
                     Some(m) => match m {
                         // remote blob: gather chunks
-                        ToPipeline::GatherBlob(id) => {
+                        ToPortal::GatherBlob(id) => {
                             state.add_remote_blob(id).await;
                         }
                         // local blob: chunk and distribute
-                        ToPipeline::DistributeBlob {
+                        ToPortal::DistributeBlob {
                             id, root_hash, merkle_leaves, admission_permit
                         } => {
                             // todo: request storage permits

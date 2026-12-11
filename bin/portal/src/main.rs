@@ -12,7 +12,7 @@ use peyk::{
     p2p::{go_public, P2PConfig},
 };
 use portal::{
-    admission::ToPipeline,
+    admission::ToPortal,
     bridge,
     Config
 };
@@ -35,10 +35,10 @@ pub async fn init(
     let blob_transfer_control = swarm.behaviour().blob_stream.new_control();
     let (tx_swarm, rx_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
     let (tx_handler, rx_handler) = mpsc::channel::<peyk::FromSwarm>(256);
-    let (tx_admission, rx_admission) = mpsc::channel::<ToPipeline>(16);
+    let (tx_admission, rx_admission) = mpsc::channel::<ToPortal>(16);
 
     let storage_path_str = config.storage_path.clone();
-    let (mut swarm_jh, mut pipeline_jh, mut bridge_jh) = tokio::try_join!(
+    let (mut swarm_jh, mut portal_jh, mut bridge_jh) = tokio::try_join!(
         peyk::process_swarm(swarm, rx_swarm, tx_handler, shutdown.clone()),
         portal::run(
             config,
@@ -63,14 +63,14 @@ pub async fn init(
             }
         },
 
-        r = &mut pipeline_jh => {
+        r = &mut portal_jh => {
             shutdown.cancel();
             match r {
                 Ok(_) => {
-                    info!("Pipeline task exited.");
+                    info!("Portal task exited.");
                     Ok(())
                 },
-                Err(e) => Err(eyre!("Pipeline task panicked: {e:?}"))
+                Err(e) => Err(eyre!("Portal task panicked: {e:?}"))
             }
         },
 

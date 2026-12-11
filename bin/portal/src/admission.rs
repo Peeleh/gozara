@@ -19,7 +19,7 @@ pub enum BlobStatus {
     Failed,
 }
 
-pub enum ToPipeline {
+pub enum ToPortal {
     // <id>
     GatherBlob(String),
     DistributeBlob {

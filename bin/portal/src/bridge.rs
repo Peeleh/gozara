@@ -31,7 +31,7 @@ use crate::admission::{
     MAX_BLOB_SIZE,
     TOTAL_CHUNK_BUDGET,
     BlobStatus,
-    ToPipeline,
+    ToPortal,
 };
 use peyk::protocol::CHUNK_SIZE;
 
@@ -171,14 +171,14 @@ struct BridgeState {
     hashing: Arc<Semaphore>,
     admission_budget: Arc<Semaphore>,
     db_pool: PgPool,
-    tx_admission: mpsc::Sender<ToPipeline>,
+    tx_admission: mpsc::Sender<ToPortal>,
 }
 
 impl BridgeState {
     fn new(
         storage_path_str: String,
         db_pool: PgPool,
-        tx_admission: mpsc::Sender<ToPipeline>
+        tx_admission: mpsc::Sender<ToPortal>
     ) -> Self {
         Self {
             storage_path: PathBuf::from(&storage_path_str),
@@ -240,7 +240,7 @@ async fn gather_blob(
             // notify the pipeline
             state
                 .tx_admission
-                .send(ToPipeline::GatherBlob(id.clone()))
+                .send(ToPortal::GatherBlob(id.clone()))
                 .await
                 .map_err(|e| {
                     debug!(blob = %id, error = %e,
@@ -325,7 +325,7 @@ async fn distribute_blob(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     state.tx_admission
-        .send(ToPipeline::DistributeBlob {
+        .send(ToPortal::DistributeBlob {
             id: id.clone(), root_hash, merkle_leaves: leaves, admission_permit
         })
         .await
@@ -340,7 +340,7 @@ async fn distribute_blob(
 pub async fn run(
     storage_path_str: String,
     db_pool: PgPool,
-    tx_admission: mpsc::Sender<ToPipeline>,
+    tx_admission: mpsc::Sender<ToPortal>,
     shutdown: CancellationToken
 ) -> Result<task::JoinHandle<()>> {
     let state = BridgeState::new(storage_path_str, db_pool, tx_admission);

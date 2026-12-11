@@ -46,7 +46,7 @@ async fn init(
                     info!("Node task exited.");
                     Ok(())
                 },
-                Err(e) => Err(eyre!("Pipeline task panicked: {e:?}"))
+                Err(e) => Err(eyre!("Node task panicked: {e:?}"))
             }
         }
     }
