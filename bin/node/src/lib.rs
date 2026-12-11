@@ -42,13 +42,6 @@ pub struct Config {
     pub upload_allowance: u32,
 }
 
-#[derive(Debug)]
-struct Chunk {
-    hash: Hash,
-    path: PathBuf,
-    created_at: DateTime<Utc>
-}
-
 struct State {
     db_pool: PgPool,
 
@@ -109,28 +102,19 @@ impl State {
         self.storage_permit.available_permits() >= ONE_CHUNK_KIB
     }
 
-    async fn fetch_chunk_from_db(
+    async fn fetch_chunk_path_from_db(
         &self,
         hash: Hash
-    ) -> Option<Chunk> {
-        match sqlx::query!(
+    ) -> Result<Option<PathBuf>> {
+        let maybe_chunk_path = sqlx::query!(
             r#"SELECT path, created_at from node_chunks WHERE hash = $1"#,
             hash.to_hex().to_string()
         )
         .fetch_optional(&self.db_pool)
-        .await
-        {
-            Ok(Some(row)) => Some(Chunk {
-                hash,
-                path: PathBuf::from(&row.path),
-                created_at: row.created_at
-            }),
-            Ok(None) => None,
-            Err(e) => {
-                warn!(chunk = %hash, error = %e, "Failed to fetch chunk from the DB.");
-                None
-            }
-        }
+        .await?
+        .map(|row| PathBuf::from(&row.path));
+
+        Ok(maybe_chunk_path)
     }
 
     async fn handle_incoming_pull_request(
@@ -140,9 +124,17 @@ impl State {
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
         debug!(chunk = %hash, from = %from, "A new incoming pull request.");
-        let Some(chunk) = self.fetch_chunk_from_db(hash).await else {
+        let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = reply_tx.send(None);
+                debug!(error = %e, "DB error on chunk path fetch.");
+                return
+            }
+        };
+        let Some(chunk_path) = maybe_chunk_path else {
             let _ = reply_tx.send(None);
-            debug!("No such chunk.");
+            debug!("Missing chunk.");
             return
         };
         let Ok(permit) = self
@@ -156,7 +148,7 @@ impl State {
         };
         let _ = reply_tx.send(Some(
             TransferPermit {
-                path: chunk.path,
+                path: chunk_path,
                 permit
             }
         ));
@@ -171,7 +163,15 @@ impl State {
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
         debug!(chunk = %hash, from = %from, "A new incoming push request.");
-        if self.fetch_chunk_from_db(hash).await.is_some() {
+        let maybe_chunk_path = match self.fetch_chunk_path_from_db(hash).await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = reply_tx.send(None);
+                debug!(error = %e, "DB error on chunk path fetch.");
+                return
+            }
+        };
+        if maybe_chunk_path.is_some() {
             let _ = reply_tx.send(None);
             debug!("Chunk already exists.");
             return
@@ -227,6 +227,11 @@ impl State {
         .execute(&self.db_pool)
         .await {
             warn!(chunk = %hash, error = %e, "DB insert failed.");
+            if let Err(e) = fs::remove_file(&chunk_path) {
+                debug!(error = %e, path = %chunk_path.display(),
+                    "Failed to delete the `DB insert failed` file."
+                );
+            }
             return
         }
         debug!(chunk = %hash, from = %peer, saved_to = %chunk_path.as_path().display(),
