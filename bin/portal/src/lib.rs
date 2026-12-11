@@ -7,7 +7,7 @@ use std::{
     mem,
     collections::{HashMap, BTreeMap, BTreeSet},
     sync::Arc,
-    path::{PathBuf, Path}
+    path::PathBuf,
 };
 use eyre::Result;
 use tracing::{info, warn, debug};
@@ -23,7 +23,7 @@ use libp2p::{
 };
 use sqlx::PgPool;
 use crate::admission::{
-    MAX_CHUNKS_PER_BLOB, CHUNK_SIZE, BASE_BLOB_PATH, ToPipeline,
+    MAX_CHUNKS_PER_BLOB, CHUNK_SIZE, ToPipeline,
 };
 use common::BLOB_TTL;
 use crate::blob::{
@@ -48,8 +48,24 @@ const BLOB_STALE_DEADLINE: u64 = 30 * 60;
 
 const MANIFEST_LOOKUP_DEADLINE: u64 = 5 * 60;
 
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub db_url: String,
+    // in GiB
+    pub storage_capacity: u32,
+    // blobs are saved here
+    pub storage_path: String,
+    // k concurrent inflight chunk download/uploads
+    pub download_allowance: u32,
+    pub upload_allowance: u32,
+}
+
 struct State {
     db_pool: PgPool,
+
+    storage_path: PathBuf,
+    // to gate disk usage: in MiBs
+    storage_permit: Arc<Semaphore>,
 
     remote_blob: Option<RemoteBlobContext>,
     local_blob: Option<LocalBlobContext>,
@@ -61,14 +77,14 @@ struct State {
     blob_transfer_control: peyk::Control,
     tx_transfer_outcome: mpsc::Sender<TransferOutcome>,
 
-    // to gate i/o usage
+    // to gate i/o usage: 1 permit = 4MiBs or 1 chunk inflight
     download_permit: Arc<Semaphore>,
     upload_permit: Arc<Semaphore>
 }
 
 impl State {
-
     fn new(
+        config: Config,
         db_pool: PgPool,
         tx_swarm: mpsc::Sender<ToSwarm>,
         blob_transfer_control: peyk::Control,
@@ -76,14 +92,16 @@ impl State {
     ) -> Self {
         State {
             db_pool,
+            storage_path: PathBuf::from(config.storage_path),
+            storage_permit: Arc::new(Semaphore::new(config.storage_capacity as usize * 1000usize)),
             remote_blob: None,
             local_blob: None,
             storage_provider_hints: HashMap::new(),
             tx_swarm,
             blob_transfer_control,
             tx_transfer_outcome,
-            download_permit: Arc::new(Semaphore::new(32)), // 32 * 4 = 128 MiB of inflight downloads
-            upload_permit: Arc::new(Semaphore::new(20)),   // 20 * 4 =  80 MiB of inflight uploads
+            download_permit: Arc::new(Semaphore::new(config.download_allowance as usize)),
+            upload_permit: Arc::new(Semaphore::new(config.upload_allowance as usize)),
         }
     }
 
@@ -114,7 +132,7 @@ impl State {
             warn!("Another local blob is already being pushed.");
             return
         }
-        let base_path = Path::new(BASE_BLOB_PATH).join(&id);
+        let base_path = self.storage_path.as_path().join(&id);
         if let Err(e) = tokio::fs::create_dir_all(&base_path).await {
             warn!(blob = %id, error = %e, "Failed to create the local blob folder.");
             return
@@ -345,7 +363,7 @@ impl State {
         match remote_blob {
             RemoteBlob::AwaitingManifest(_) => {
                 // todo: validate root hash
-                let blob_path = Path::new(BASE_BLOB_PATH).join(&id);
+                let blob_path = self.storage_path.as_path().join(&id);
                 if let Err(e) = tokio::fs::create_dir_all(&blob_path).await {
                     warn!(blob = %id, error = %e, path = %blob_path.display(),
                         "Failed to create a folder for the remote blob."
@@ -778,6 +796,7 @@ impl State {
 }
 
 pub async fn run(
+    config: Config,
     db_pool: PgPool,
     mut rx_admission: mpsc::Receiver<ToPipeline>,
     mut rx_handler: mpsc::Receiver<FromSwarm>,
@@ -788,6 +807,7 @@ pub async fn run(
     //  setup blob transfer
     let (tx_transfer_outcome, mut rx_transfer_outcome) = mpsc::channel(256);
     let mut state = State::new(
+        config,
         db_pool,
         tx_swarm,
         blob_transfer_control,

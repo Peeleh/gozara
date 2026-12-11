@@ -1,6 +1,8 @@
 use std::{
+    str::FromStr,
     time::Duration,
     sync::Arc,
+    path::PathBuf
 };
 use futures::StreamExt;
 use eyre::Result;
@@ -23,12 +25,13 @@ use axum::{
     response::{Response, IntoResponse}
 };
 use mti::prelude::{V7, MagicTypeId, MagicTypeIdExt};
-use std::str::FromStr;
 use sqlx::postgres::PgPool;
 use crate::blake3_wrapper::Blake3;
 use crate::admission::{
-    MAX_BLOB_SIZE, CHUNK_SIZE, TOTAL_CHUNK_BUDGET,
-    BASE_BLOB_PATH, BlobStatus, ToPipeline,
+    MAX_BLOB_SIZE, CHUNK_SIZE,
+    TOTAL_CHUNK_BUDGET,
+    BlobStatus,
+    ToPipeline,
 };
 
 // max silence between frames
@@ -143,12 +146,13 @@ async fn hash_chunk(
 }
 
 async fn write_chunks_to_disk(
+    storage_path: &std::path::Path,
     id: &str,
     leaves: &[Hash],
     chunks: &[Bytes])
 -> Result<()> {
     use tokio::fs;
-    let blob_path = std::path::Path::new(BASE_BLOB_PATH).join(id);
+    let blob_path = storage_path.join(id);
     fs::create_dir_all(&blob_path).await?;
     let random_name = blob_path.join("tmp_".create_type_id::<V7>().as_str());
     for (chunk_id, chunk) in leaves.iter().zip(chunks.iter()) {
@@ -162,6 +166,7 @@ async fn write_chunks_to_disk(
 
 #[derive(Clone)]
 struct BridgeState {
+    storage_path: PathBuf,
     hashing: Arc<Semaphore>,
     admission_budget: Arc<Semaphore>,
     db_pool: PgPool,
@@ -170,10 +175,12 @@ struct BridgeState {
 
 impl BridgeState {
     fn new(
+        storage_path_str: String,
         db_pool: PgPool,
         tx_admission: mpsc::Sender<ToPipeline>
     ) -> Self {
         Self {
+            storage_path: PathBuf::from(&storage_path_str),
             hashing: Arc::new(Semaphore::new(2)),
             admission_budget: Arc::new(Semaphore::new(TOTAL_CHUNK_BUDGET)),
             db_pool,
@@ -313,7 +320,7 @@ async fn distribute_blob(
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .into();
     // dump chunks to the disk
-    write_chunks_to_disk(&id, &leaves, &chunks)
+    write_chunks_to_disk(&state.storage_path, &id, &leaves, &chunks)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     state.tx_admission
@@ -330,11 +337,12 @@ async fn distribute_blob(
 }
 
 pub async fn run(
+    storage_path_str: String,
     db_pool: PgPool,
     tx_admission: mpsc::Sender<ToPipeline>,
     shutdown: CancellationToken
 ) -> Result<task::JoinHandle<()>> {
-    let state = BridgeState::new(db_pool, tx_admission);
+    let state = BridgeState::new(storage_path_str, db_pool, tx_admission);
     let shutdown_bridge = shutdown.clone();
     let app = Router::new()
         .route("/status/{id}", get(get_status))

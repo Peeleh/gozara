@@ -7,9 +7,6 @@ pub const CHUNK_SIZE: usize = 1 << 22;
 // each permit = 4 MiB, in total 16 GiB worth of disk pressure
 pub const TOTAL_CHUNK_BUDGET: usize = 1 << 12;
 
-// blob storage path on disk
-pub const BASE_BLOB_PATH: &str = "./blobs";
-
 // 512 MiB
 pub const MAX_BLOB_SIZE: usize = 1 << 29;
 

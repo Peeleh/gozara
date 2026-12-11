@@ -11,11 +11,14 @@ use sqlx::postgres::PgPoolOptions;
 use peyk::{
     p2p::{go_public, P2PConfig},
 };
-use portal::admission::ToPipeline;
-use portal::bridge;
+use portal::{
+    admission::ToPipeline,
+    bridge,
+    Config
+};
 
 pub async fn init(
-    db_url: String,
+    config: Config,
     p2p_config: P2PConfig,
     shutdown: CancellationToken
 ) -> Result<()> {
@@ -25,7 +28,7 @@ pub async fn init(
         .max_connections(50)
         .acquire_timeout(Duration::from_secs(3))
         .idle_timeout(Duration::from_secs(10))
-        .connect(&db_url)
+        .connect(&config.db_url)
         .await?;
     // networking
     let swarm = go_public(p2p_config)?;
@@ -34,9 +37,11 @@ pub async fn init(
     let (tx_handler, rx_handler) = mpsc::channel::<peyk::FromSwarm>(256);
     let (tx_admission, rx_admission) = mpsc::channel::<ToPipeline>(16);
 
+    let storage_path_str = config.storage_path.clone();
     let (mut swarm_jh, mut pipeline_jh, mut bridge_jh) = tokio::try_join!(
         peyk::process_swarm(swarm, rx_swarm, tx_handler, shutdown.clone()),
         portal::run(
+            config,
             db_pool.clone(),
             rx_admission,
             rx_handler,
@@ -44,7 +49,7 @@ pub async fn init(
             blob_transfer_control,
             shutdown.clone()
         ),
-        bridge::run(db_pool, tx_admission, shutdown.clone())
+        bridge::run(storage_path_str, db_pool, tx_admission, shutdown.clone())
     )?;
     tokio::select! {
         r = &mut swarm_jh => {
@@ -91,6 +96,7 @@ async fn main() -> Result<()> {
         warn!(error = %e, "Failed to load env file.");
     }
     info!("Loaded environment variables.");
+    // p2p config
     let p2p_config = P2PConfig {
         key_file: env::var("KEY_FILE").ok(),
         bootnode_peer_id: env::var("BOOTNODE_PEER_ID")
@@ -105,11 +111,28 @@ async fn main() -> Result<()> {
             .with_context(|| "`EXTERNAL_PORT` environment variable is missing")?,
         zone: env::var("ZONE").unwrap_or("ME".to_string())
     };
-    let db_url =  env::var("DATABASE_URL")
-        .with_context(|| "`DATABASE_URL` environment variable is missing")?;
+    // node config
+    let config = Config {
+        db_url: env::var("DB_URL")
+            .with_context(|| "`DB_URL` environment variable is missing")?,
+        storage_capacity: env::var("STORAGE_CAPACITY")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10),
+        storage_path: env::var("PORTAL_STORAGE_PATH")
+            .unwrap_or_else(|_| String::from("~/.gozara/blobs")),
+        download_allowance: env::var("PORTAL_DOWNLOAD_ALLOWANCE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(32),
+        upload_allowance: env::var("PORTAL_UPLOAD_ALLOWANCE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(20),
+    };
     let token = CancellationToken::new();
     tokio::spawn(wait_for_shutdown_signal(token.clone()));
-    init(db_url, p2p_config, token).await?;
+    init(config, p2p_config, token).await?;
 
     Ok(())
 }
