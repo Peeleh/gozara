@@ -1,0 +1,13 @@
+**/target
+**/.git
+.github
+
+**/.env
+**/.env.*
+
+infra/
+
+**/rust-toolchain*
+
+.dockerignore
+
