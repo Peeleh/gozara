@@ -1,10 +1,5 @@
 use std::{
     time::Duration,
-//     hash::{
-//         Hash,
-//         Hasher
-//     },
-//     collections::hash_map::DefaultHasher
 };
 use libp2p::{
     tcp,
