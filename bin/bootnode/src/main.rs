@@ -3,7 +3,8 @@
 
 use std::env;
 use tracing::{info, warn};
-use eyre::{eyre, Result};
+use tracing_subscriber::EnvFilter;
+use eyre::Result;
 use tokio::{
     time::{Duration, interval},
 };
@@ -35,13 +36,10 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(EnvFilter::from_default_env())
         .init();
-    if dotenvy::dotenv().is_err() {
-        return Err(eyre!("Failed to load env file."))
-    }
-    info!("Loaded environment variables.");
     let seed = env::var("SEED").unwrap_or("1".to_string());
 
     let cli = Cli::parse();

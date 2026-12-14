@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM node_chunks\n            WHERE created_at < NOW() - INTERVAL '1 hour'\n            RETURNING hash\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hash",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35b9d3231d7d50914c44b3fb67e973c861f29e2f2dfc10938da2bffbe778f5e5"
+}

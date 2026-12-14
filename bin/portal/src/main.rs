@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 use tracing::{info, warn};
+use tracing_subscriber::EnvFilter;
 use eyre::{eyre, Result, Context};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -89,13 +90,10 @@ pub async fn init(
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(EnvFilter::from_default_env())
         .init();
-    if let Err(e) = dotenvy::dotenv() {
-        warn!(error = %e, "Failed to load env file.");
-    }
-    info!("Loaded environment variables.");
     // p2p config
     let p2p_config = P2PConfig {
         key_file: env::var("KEY_FILE").ok(),

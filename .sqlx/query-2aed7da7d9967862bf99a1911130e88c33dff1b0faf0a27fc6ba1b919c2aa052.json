@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO blobs(id, status) VALUES($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        {
+          "Custom": {
+            "name": "status",
+            "kind": {
+              "Enum": [
+                "gathering",
+                "distributing",
+                "finished",
+                "failed"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2aed7da7d9967862bf99a1911130e88c33dff1b0faf0a27fc6ba1b919c2aa052"
+}

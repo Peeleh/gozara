@@ -16,7 +16,7 @@ services:
     depends_on: [bootnode]
     deploy: { replicas: 5 }                  # random keys, auto-assigned IPs
     environment:
-      - BOOTNODE=/ip4/172.30.0.10/tcp/4001/p2p/${BOOTNODE_PEER_ID}   # from .env
+      - BOOTNODE=/ip4/172.30.0.10/tcp/4001/p2p/${BOOTNODE_PEER_ID}
     networks: [lab]
     command: ["node"]
 
