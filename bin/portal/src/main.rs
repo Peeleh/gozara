@@ -101,12 +101,6 @@ async fn main() -> Result<()> {
             .with_context(|| "`BOOTNODE_PEER_ID` environment variable is missing")?,
         bootnode_ip_addr: env::var("BOOTNODE_IP_ADDR")
             .with_context(|| "`BOOTNODE_IP_ADDR` environment variable is missing")?,
-        bootnode_port: env::var("BOOTNODE_PORT")
-            .with_context(|| "`BOOTNODE_PORT` environment variable is missing")?,
-        external_ip_addr: env::var("EXTERNAL_IP_ADDR")
-            .with_context(|| "`EXTERNAL_IP_ADDR` environment variable is missing")?,
-        external_port: env::var("EXTERNAL_PORT")
-            .with_context(|| "`EXTERNAL_PORT` environment variable is missing")?,
         zone: env::var("ZONE").unwrap_or("ME".to_string())
     };
     // node config

@@ -4,19 +4,74 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    environment: [SEED=1]                     # fixed key -> fixed PeerId
+    environment: [SEED=1]
     networks: { lab: { ipv4_address: 172.30.0.10 } }
     command: ["bootnode"]
 
-  node:
+  postgres:
+    image: bitnamisecure/postgresql:latest
+    environment:
+      - POSTGRES_PASSWORD=postgrespassword
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=postgres
+    volumes:
+      - pgdata:/bitnami/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [lab]
+
+  node1:
     image: gozara:local
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    depends_on: [bootnode]
-    deploy: { replicas: 5 }                  # random keys, auto-assigned IPs
+    depends_on:
+      bootnode:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     environment:
-      - BOOTNODE=/ip4/172.30.0.10/tcp/${PORT}/p2p/${BOOTNODE_PEER_ID}
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node1
+      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
+      - BOOTNODE_IP_ADDR=172.30.0.10
+    networks: [lab]
+    command: ["node"]
+
+  node2:
+    image: gozara:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    depends_on:
+      bootnode:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node2
+      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
+      - BOOTNODE_IP_ADDR=172.30.0.10
+    networks: [lab]
+    command: ["node"]
+
+  node3:
+    image: gozara:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    depends_on:
+      bootnode:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node3
+      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
+      - BOOTNODE_IP_ADDR=172.30.0.10
     networks: [lab]
     command: ["node"]
 
@@ -30,6 +85,9 @@ services:
       - BOOTNODE=/ip4/172.30.0.10/tcp/${PORT}/p2p/${BOOTNODE_PEER_ID}
     networks: [lab]
     command: ["portal"]
+
+volumes:
+  pgdata:
 
 networks:
   lab:
