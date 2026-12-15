@@ -34,9 +34,6 @@ pub struct P2PConfig {
     pub key_file: Option<String>,
     pub bootnode_peer_id: String,
     pub bootnode_ip_addr: String,
-    pub bootnode_port: String,
-    pub external_ip_addr: String,
-    pub external_port: String,
     pub zone: String,
 }
 
@@ -188,8 +185,8 @@ pub fn go_public(
         .gossipsub
         .subscribe(&topic);
 
-    // init kademlia: get to know bootnode(s)
-    swarm.behaviour_mut()
+    swarm
+        .behaviour_mut()
         .kademlia
         .add_address(
             &config.bootnode_peer_id.parse()?,
@@ -199,7 +196,6 @@ pub fn go_public(
             )
             .parse()?
         );
-    // initiate bootstrapping
     match swarm.behaviour_mut().kademlia.bootstrap() {
         Ok(query_id) => {
             info!(
@@ -214,22 +210,5 @@ pub fn go_public(
             );
         }
     };
-    // specify the external address
-    swarm.add_external_address(
-        format!(
-            "/ip4/{}/tcp/{}",
-            config.external_ip_addr,
-            config.external_port
-        )
-        .parse()?
-    );
-    swarm.add_external_address(
-        format!(
-            "/ip4/{}/udp/{}/quic-v1",
-            config.external_ip_addr,
-            config.external_port
-        )
-        .parse()?
-    );
     Ok(swarm)
 }

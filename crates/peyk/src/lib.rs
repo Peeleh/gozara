@@ -189,26 +189,11 @@ pub async fn process_swarm(
                     })) => {
                         debug!("Received identify from `{peer_id}`: {info:#?}");
                     }
-                    SwarmEvent::NewExternalAddrOfPeer {
-                        peer_id,
-                        address
-                    } => {
-                        let is_public = address.iter()
-                            .filter_map(|c|
-                                if let Protocol::Ip4(ip4_addr) = c {
-                                    Some(ip4_addr)
-                                } else {
-                                    None
-                                }
-                            )
-                            .all(|a| !a.is_private() && !a.is_loopback());
-                        if is_public {
-                            debug!("Added public address of the peer to the DHT: {}", address);
-                            swarm
-                                .behaviour_mut()
-                                .kademlia
-                                .add_address(&peer_id, address);
-                        }
+                    SwarmEvent::ExternalAddrConfirmed { address } => {
+                        debug!(address = %address, "A new external address is confirmed.")
+                    }
+                    SwarmEvent::ExternalAddrExpired { address } => {
+                        debug!(address = %address, "The external address is expired.")
                     }
                     // <gossipsub>
                     SwarmEvent::Behaviour(GlobalBehaviourEvent::Gossipsub(gossipsub::Event::Message {
