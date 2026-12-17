@@ -2,7 +2,7 @@ use std::{
     env,
     time::Duration,
 };
-use tracing::{info, warn};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 use eyre::{eyre, Result, Context};
 use tokio::sync::mpsc;
@@ -24,13 +24,16 @@ pub async fn init(
     shutdown: CancellationToken
 ) -> Result<()> {
     // db
-    // sqlx::migrate!("./migrations").run(pool).await?;
     let db_pool = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(Duration::from_secs(3))
         .idle_timeout(Duration::from_secs(10))
         .connect(&config.db_url)
         .await?;
+    sqlx::migrate!("../../migrations")
+        .run(&db_pool)
+        .await
+        .expect("Failed to run migrations");
     // networking
     let swarm = go_public(p2p_config)?;
     let blob_transfer_control = swarm.behaviour().blob_stream.new_control();
@@ -39,6 +42,7 @@ pub async fn init(
     let (tx_admission, rx_admission) = mpsc::channel::<ToPortal>(16);
 
     let storage_path_str = config.storage_path.clone();
+    let bridge_addr = config.bridge_addr.clone();
     let (mut swarm_jh, mut portal_jh, mut bridge_jh) = tokio::try_join!(
         peyk::process_swarm(swarm, rx_swarm, tx_handler, shutdown.clone()),
         portal::run(
@@ -50,7 +54,7 @@ pub async fn init(
             blob_transfer_control,
             shutdown.clone()
         ),
-        bridge::run(storage_path_str, db_pool, tx_admission, shutdown.clone())
+        bridge::run(bridge_addr, storage_path_str, db_pool, tx_admission, shutdown.clone())
     )?;
     tokio::select! {
         r = &mut swarm_jh => {
@@ -108,10 +112,12 @@ async fn main() -> Result<()> {
             .context("`EXTERNAL_PORT` environment variable is missing")?,
         zone: env::var("ZONE").unwrap_or("ME".to_string())
     };
-    // node config
+    // portal config
     let config = Config {
         db_url: env::var("DATABASE_URL")
             .with_context(|| "`DATABASE_URL` environment variable is missing")?,
+        bridge_addr: env::var("PORTAL_BRIDGE_ADDRESS")
+            .unwrap_or_else(|_| "127.0.0.1:20280".to_string()),
         storage_capacity: env::var("PORTAL_STORAGE_CAPACITY")
             .ok()
             .and_then(|s| s.parse().ok())

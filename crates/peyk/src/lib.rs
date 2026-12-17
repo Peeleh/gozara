@@ -187,7 +187,7 @@ pub async fn process_swarm(
                         info,
                         ..
                     })) => {
-                        info!("Received identify from `{peer_id}`: {info:#?}");
+                        debug!("Received identify from `{peer_id}`: {info:#?}");
                     }
                     SwarmEvent::ExternalAddrConfirmed { address } => {
                         debug!(%address, "A new external address is confirmed.")

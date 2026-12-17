@@ -20,7 +20,9 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    environment: [SEED=0]
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - SEED=0
     networks: { lab: { ipv4_address: 100.64.0.10 } }
     command: ["bootnode"]
 
@@ -35,8 +37,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      - SEED=1
       - RUST_LOG=${RUST_LOG:-info}
+      - SEED=1
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node1
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
       - BOOTNODE_IP_ADDR=100.64.0.10
@@ -88,16 +90,20 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      - RUST_LOG=${RUST_LOG:-info}
       - SEED=6
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/portal
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
       - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.20
       - EXTERNAL_PORT=20201
+      - PORTAL_BRIDGE_ADDRESS=0.0.0.0:20280
       - PORTAL_STORAGE_CAPACITY=10
       - PORTAL_STORAGE_PATH=/data/.gozara/blobs
       - PORTAL_DOWNLOAD_ALLOWANCE=32
       - PORTAL_UPLOAD_ALLOWANCE=20
+    ports:
+      - "127.0.0.1:20280:20280"
     networks: { lab: { ipv4_address: 100.64.0.20 } }
     command: ["portal"]
 

@@ -50,6 +50,7 @@ const MANIFEST_LOOKUP_DEADLINE: u64 = 5 * 60;
 
 pub struct Config {
     pub db_url: String,
+    pub bridge_addr: String,
     // in GiB
     pub storage_capacity: u32,
     // blobs are saved here

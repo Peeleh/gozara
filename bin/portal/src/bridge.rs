@@ -331,13 +331,14 @@ async fn distribute_blob(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     admission.commit();
-    info!(id = %id, num_chunks = %num_chunks, size = declared_blob_len as f32 / 1_048_576f32,
+    info!(%id, %num_chunks, size_mib = declared_blob_len as f32 / 1_048_576f32,
         "Admitted a new blob."
     );
     Ok(StatusCode::CREATED)
 }
 
 pub async fn run(
+    bridge_addr: String,
     storage_path_str: String,
     db_pool: PgPool,
     tx_admission: mpsc::Sender<ToPortal>,
@@ -349,10 +350,9 @@ pub async fn run(
         .route("/status/{id}", get(get_status))
         .route("/blob/{id}", get(gather_blob).post(distribute_blob))
         .with_state(state);
-    const ADDR: &str = "127.0.0.1:8709";
-    let listener = tokio::net::TcpListener::bind(ADDR).await?;
+    let listener = tokio::net::TcpListener::bind(&bridge_addr).await?;
     let server_jh = tokio::spawn(async move {
-        info!("The HTTP bridge is up and listening on port `{ADDR}`.");
+        info!("The HTTP bridge is up and listening on `{bridge_addr}`");
         if let Err(e) = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_bridge.cancelled_owned())
             .await
