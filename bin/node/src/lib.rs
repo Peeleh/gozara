@@ -70,7 +70,7 @@ impl State {
         {
             Ok(result) => result.count.unwrap_or_default(),
             Err(e) => {
-                warn!("Failed to fetch total number of existing chunks from the DB.");
+                warn!(error = %e, "Failed to fetch total number of existing chunks from the DB.");
                 0i64
             }
         };
@@ -272,13 +272,16 @@ pub async fn run(
     shutdown: CancellationToken
 ) -> Result<tokio::task::JoinHandle<()>> {
     // db
-    // sqlx::migrate!("./migrations").run(pool).await?;
     let db_pool = PgPoolOptions::new()
-        .max_connections(50)
+        .max_connections(10)
         .acquire_timeout(Duration::from_secs(3))
         .idle_timeout(Duration::from_secs(10))
         .connect(&config.db_url)
         .await?;
+    sqlx::migrate!("../../migrations")
+        .run(&db_pool)
+        .await
+        .expect("Failed to run migrations");
     let (tx_incoming_transfer, mut rx_incoming_transfer) = mpsc::channel(128);
     let (tx_transfer_outcome, mut rx_transfer_outcome) = mpsc::channel(256);
     blob_transfer::accept_pushes(

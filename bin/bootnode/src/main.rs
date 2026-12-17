@@ -53,7 +53,6 @@ async fn main() -> Result<()> {
         } else {
             let mut secret = [0u8; 32];
             secret[0] = seed.parse().expect("seed parsing failed");
-            // Create a random key for ourselves
             let new_key = identity::Keypair::ed25519_from_bytes(secret)
                 .expect("Failed to extract a key from the seed bytes");
             let bytes = new_key.to_protobuf_encoding().unwrap();
@@ -138,10 +137,14 @@ async fn main() -> Result<()> {
                             "added public address of the peer to the DHT: {}",
                             address
                         );
-                        swarm.behaviour_mut()
+                        let result = swarm
+                            .behaviour_mut()
                             .kademlia
                             .add_address(&peer_id, address);
-                    }                      
+                        info!(%peer_id, ?result, "Peer's address was added to the routing table.");
+                    } else {
+                        warn!(%peer_id, ?address, "Private address.");
+                    }
                 },
 
                 SwarmEvent::Behaviour(BootNodeBehaviourEvent::Kademlia(kad::Event::OutboundQueryProgressed {

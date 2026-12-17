@@ -1,13 +1,4 @@
 services:
-  bootnode:
-    image: gozara:local
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
-    environment: [SEED=1]
-    networks: { lab: { ipv4_address: 172.30.0.10 } }
-    command: ["bootnode"]
-
   postgres:
     image: bitnamisecure/postgresql:latest
     environment:
@@ -24,6 +15,15 @@ services:
       retries: 10
     networks: [lab]
 
+  bootnode:
+    image: gozara:local
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    environment: [SEED=0]
+    networks: { lab: { ipv4_address: 100.64.0.10 } }
+    command: ["bootnode"]
+
   node1:
     image: gozara:local
     build:
@@ -35,10 +35,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      - SEED=1
+      - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node1
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
-      - BOOTNODE_IP_ADDR=172.30.0.10
-    networks: [lab]
+      - BOOTNODE_IP_ADDR=100.64.0.10
+      - EXTERNAL_IP_ADDR=100.64.0.11
+      - EXTERNAL_PORT=20201
+    networks: { lab: { ipv4_address: 100.64.0.11 } }
     command: ["node"]
 
   node2:
@@ -52,10 +56,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      - SEED=2
+      - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node2
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
-      - BOOTNODE_IP_ADDR=172.30.0.10
-    networks: [lab]
+      - BOOTNODE_IP_ADDR=100.64.0.10
+      - EXTERNAL_IP_ADDR=100.64.0.12
+      - EXTERNAL_PORT=20201
+    networks: { lab: { ipv4_address: 100.64.0.12 } }
     command: ["node"]
 
   node3:
@@ -69,10 +77,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      - SEED=3
+      - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node3
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
-      - BOOTNODE_IP_ADDR=172.30.0.10
-    networks: [lab]
+      - BOOTNODE_IP_ADDR=100.64.0.10
+      - EXTERNAL_IP_ADDR=100.64.0.13
+      - EXTERNAL_PORT=20201
+    networks: { lab: { ipv4_address: 100.64.0.13 } }
     command: ["node"]
 
   portal:
@@ -80,10 +92,16 @@ services:
     build:
       context: ..
       dockerfile: infra/Dockerfile
-    depends_on: [bootnode]
+    depends_on:
+      bootnode:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     environment:
-      - BOOTNODE=/ip4/172.30.0.10/tcp/${PORT}/p2p/${BOOTNODE_PEER_ID}
-    networks: [lab]
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/portal
+      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
+      - BOOTNODE_IP_ADDR=100.64.0.10
+    networks: { lab: { ipv4_address: 100.64.0.4 } }
     command: ["portal"]
 
 volumes:
@@ -91,4 +109,4 @@ volumes:
 
 networks:
   lab:
-    ipam: { config: [{ subnet: 172.30.0.0/24 }] }
+    ipam: { config: [{ subnet: 100.64.0.0/24 }] }

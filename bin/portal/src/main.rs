@@ -26,7 +26,7 @@ pub async fn init(
     // db
     // sqlx::migrate!("./migrations").run(pool).await?;
     let db_pool = PgPoolOptions::new()
-        .max_connections(50)
+        .max_connections(10)
         .acquire_timeout(Duration::from_secs(3))
         .idle_timeout(Duration::from_secs(10))
         .connect(&config.db_url)
@@ -96,11 +96,16 @@ async fn main() -> Result<()> {
         .init();
     // p2p config
     let p2p_config = P2PConfig {
+        seed: env::var("SEED").unwrap_or("portal".to_string()),
         key_file: env::var("KEY_FILE").ok(),
         bootnode_peer_id: env::var("BOOTNODE_PEER_ID")
             .with_context(|| "`BOOTNODE_PEER_ID` environment variable is missing")?,
         bootnode_ip_addr: env::var("BOOTNODE_IP_ADDR")
             .with_context(|| "`BOOTNODE_IP_ADDR` environment variable is missing")?,
+        external_ip_addr: env::var("EXTERNAL_IP_ADDR")
+            .context("`EXTERNAL_IP_ADDR` environment variable is missing")?,
+        external_port: env::var("EXTERNAL_PORT")
+            .context("`EXTERNAL_PORT` environment variable is missing")?,
         zone: env::var("ZONE").unwrap_or("ME".to_string())
     };
     // node config

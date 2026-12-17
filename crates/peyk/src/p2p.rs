@@ -31,9 +31,12 @@ use crate::protocol;
 
 #[derive(Debug, Clone)]
 pub struct P2PConfig {
+    pub seed: String,
     pub key_file: Option<String>,
     pub bootnode_peer_id: String,
     pub bootnode_ip_addr: String,
+    pub external_ip_addr: String,
+    pub external_port: String,
     pub zone: String,
 }
 
@@ -150,12 +153,14 @@ pub fn go_public(
             let bytes = fs::read(&key_file)?;
             identity::Keypair::from_protobuf_encoding(&bytes)?
         } else {
-            // Create a random key for ourselves
-            let new_key = identity::Keypair::generate_ed25519();
+            let mut secret = [0u8; 32];
+            secret[0] = config.seed.parse().expect("seed parsing failed");
+            let new_key = identity::Keypair::ed25519_from_bytes(secret)
+                .expect("Failed to extract a key from the seed bytes");
             let bytes = new_key.to_protobuf_encoding().unwrap();
             let key_file = "./key.secret";
             let _bw = fs::write(key_file, bytes);
-            warn!(key_file = %key_file,
+            info!(key_file = %key_file,
                 "No keys were supplied, so one is generated for you and saved to disk."
             );
             new_key
@@ -185,7 +190,7 @@ pub fn go_public(
         .gossipsub
         .subscribe(&topic);
 
-    swarm
+    let result = swarm
         .behaviour_mut()
         .kademlia
         .add_address(
@@ -196,19 +201,27 @@ pub fn go_public(
             )
             .parse()?
         );
+    info!(?result, "Bootnode address was added to the routing table.");
+    info!("External address `{}:{}`", config.external_ip_addr, config.external_port);
+    swarm.add_external_address(
+        format!(
+            "/ip4/{}/tcp/{}",
+            config.external_ip_addr,
+            config.external_port
+        )
+        .parse()?
+    );
+    swarm.add_external_address(
+        format!(
+            "/ip4/{}/udp/{}/quic-v1",
+            config.external_ip_addr,
+            config.external_port
+        )
+        .parse()?
+    );
     match swarm.behaviour_mut().kademlia.bootstrap() {
-        Ok(query_id) => {
-            info!(
-                "Bootstrap is initiated, query id: {:?}",
-                query_id
-            );
-        },
-        Err(e) => {
-            info!(
-                "Bootstrap failed: {:?}",
-                e
-            );
-        }
+        Ok(query_id) => info!(query_id = %query_id, "Bootstrap is initiated."),
+        Err(e) => warn!(error = %e, "Bootstrap failed")
     };
     Ok(swarm)
 }

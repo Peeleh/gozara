@@ -187,14 +187,34 @@ pub async fn process_swarm(
                         info,
                         ..
                     })) => {
-                        debug!("Received identify from `{peer_id}`: {info:#?}");
+                        info!("Received identify from `{peer_id}`: {info:#?}");
                     }
                     SwarmEvent::ExternalAddrConfirmed { address } => {
-                        debug!(address = %address, "A new external address is confirmed.")
+                        debug!(%address, "A new external address is confirmed.")
                     }
                     SwarmEvent::ExternalAddrExpired { address } => {
-                        debug!(address = %address, "The external address is expired.")
+                        debug!(%address, "The external address is expired.")
                     }
+                    SwarmEvent::NewExternalAddrOfPeer { peer_id, address } => {
+                        let is_public = address.iter()
+                            .filter_map(|c|
+                                if let Protocol::Ip4(ip4_addr) = c {
+                                    Some(ip4_addr)
+                                } else {
+                                    None
+                                }
+                            )
+                            .all(|a| !a.is_private() && !a.is_loopback());
+                        if is_public {
+                            info!(%address, %peer_id,
+                                "Public address of the peer was added to the DHT"
+                            );
+                            swarm
+                                .behaviour_mut()
+                                .kademlia
+                                .add_address(&peer_id, address);
+                        }
+                    },
                     // <gossipsub>
                     SwarmEvent::Behaviour(GlobalBehaviourEvent::Gossipsub(gossipsub::Event::Message {
                         message,
@@ -206,7 +226,7 @@ pub async fn process_swarm(
                                 let _ = tx_handler.try_send(FromSwarm::StorageHint(peer));
                             }
                             Err(e) => {
-                                debug!("Gossip message decode error: `{e:?}`");
+                                debug!(%e, "Gossip message decode failed.");
                             }
                         }
                     }
