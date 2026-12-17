@@ -46,46 +46,36 @@ services:
     command: ["node"]
 
   node2:
-    image: gozara:local
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
-    depends_on:
-      bootnode:
-        condition: service_started
-      postgres:
-        condition: service_healthy
+    extends: node1
     environment:
       - SEED=2
-      - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node2
-      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
-      - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.12
-      - EXTERNAL_PORT=20201
     networks: { lab: { ipv4_address: 100.64.0.12 } }
-    command: ["node"]
 
   node3:
-    image: gozara:local
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
-    depends_on:
-      bootnode:
-        condition: service_started
-      postgres:
-        condition: service_healthy
+    extends: node1
     environment:
       - SEED=3
-      - RUST_LOG=${RUST_LOG:-info}
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node3
-      - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
-      - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.13
-      - EXTERNAL_PORT=20201
     networks: { lab: { ipv4_address: 100.64.0.13 } }
-    command: ["node"]
+
+  node4:
+    extends: node1
+    environment:
+      - SEED=4
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node4
+      - EXTERNAL_IP_ADDR=100.64.0.14
+    networks: { lab: { ipv4_address: 100.64.0.14 } }
+
+  node5:
+    extends: node1
+    environment:
+      - SEED=5
+      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node5
+      - EXTERNAL_IP_ADDR=100.64.0.15
+    networks: { lab: { ipv4_address: 100.64.0.15 } }
 
   portal:
     image: gozara:local
@@ -98,10 +88,17 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      - SEED=6
       - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/portal
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
       - BOOTNODE_IP_ADDR=100.64.0.10
-    networks: { lab: { ipv4_address: 100.64.0.4 } }
+      - EXTERNAL_IP_ADDR=100.64.0.20
+      - EXTERNAL_PORT=20201
+      - PORTAL_STORAGE_CAPACITY=10
+      - PORTAL_STORAGE_PATH=/data/.gozara/blobs
+      - PORTAL_DOWNLOAD_ALLOWANCE=32
+      - PORTAL_UPLOAD_ALLOWANCE=20
+    networks: { lab: { ipv4_address: 100.64.0.20 } }
     command: ["portal"]
 
 volumes:

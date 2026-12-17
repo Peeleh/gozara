@@ -110,9 +110,9 @@ async fn main() -> Result<()> {
     };
     // node config
     let config = Config {
-        db_url: env::var("DB_URL")
-            .with_context(|| "`DB_URL` environment variable is missing")?,
-        storage_capacity: env::var("STORAGE_CAPACITY")
+        db_url: env::var("DATABASE_URL")
+            .with_context(|| "`DATABASE_URL` environment variable is missing")?,
+        storage_capacity: env::var("PORTAL_STORAGE_CAPACITY")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(10),
