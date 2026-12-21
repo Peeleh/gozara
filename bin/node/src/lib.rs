@@ -1,5 +1,4 @@
 use std::{
-    time::SystemTime,
     path::PathBuf,
     sync::Arc,
 };
@@ -16,6 +15,7 @@ use sqlx::{
     PgPool,
     postgres::PgPoolOptions
 };
+use libp2p_stream::Control;
 use peyk::{
     blob_transfer::{
         self,
@@ -49,7 +49,7 @@ struct State {
 
     tx_to_swarm: mpsc::Sender<ToSwarm>,
 
-    blob_transfer_control: peyk::Control,
+    blob_transfer_control: Control,
 
     // to gate i/o usage
     download_permit: Arc<Semaphore>,
@@ -61,7 +61,7 @@ impl State {
         config: Config,
         db_pool: PgPool,
         tx_to_swarm: mpsc::Sender<ToSwarm>,
-        blob_transfer_control: peyk::Control,
+        blob_transfer_control: Control,
     ) -> Self {
         // seed storage permit
         let filled_slots = match sqlx::query!(r#"SELECT COUNT(*) FROM node_chunks"#)
@@ -113,8 +113,15 @@ impl State {
         Ok(())
     }
 
-    fn can_store_more_chunks(&self) -> bool {
-        self.storage_permit.available_permits() > 0
+    /// gossip storage availability
+    fn would_store(&self) {
+        if self.storage_permit.available_permits() > 0 {
+            if let Err(e) = self.tx_to_swarm.try_send(ToSwarm::WouldStore) {
+                warn!(error = %e, "Failed to send `WouldStore` message to swarm.");
+            }
+        } else {
+            warn!("No permits to store");
+        }
     }
 
     async fn chunk_exists(
@@ -266,7 +273,7 @@ impl State {
 
 pub async fn run(
     config: Config,
-    mut blob_transfer_control: peyk::Control,
+    mut blob_transfer_control: Control,
     mut rx_from_swarm: mpsc::Receiver<FromSwarm>,
     tx_to_swarm: mpsc::Sender<ToSwarm>,
     shutdown: CancellationToken
@@ -303,6 +310,7 @@ pub async fn run(
     ).await;
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
+    state.would_store();
     let jh = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -314,10 +322,7 @@ pub async fn run(
                     let _ = state.delete_old_chunks().await;
                 },
                 _ = timer_maintenance.tick() => {
-                    // gossip storage availability
-                    if state.can_store_more_chunks() {
-                        let _ = state.tx_to_swarm.try_send(ToSwarm::WouldStore);
-                    }
+                    state.would_store();
                 },
                 // swarm handlers
                 hm = rx_from_swarm.recv() => match hm {

@@ -5,7 +5,7 @@ use eyre::{eyre, Result, Context};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use common::shutdown::wait_for_shutdown_signal;
-use peyk::p2p::{go_public, P2PConfig};
+use peyk::{go_public, P2PConfig};
 use node::Config;
 
 async fn init(
@@ -14,19 +14,14 @@ async fn init(
     shutdown: CancellationToken
 ) -> Result<()> {
     // networking
+    let gossip_topic = p2p_config.topic.clone();
     let swarm = go_public(p2p_config)?;
     let control = swarm.behaviour().blob_stream.new_control();
     let (tx_to_swarm, rx_to_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
     let (tx_from_swarm, rx_from_swarm) = mpsc::channel::<peyk::FromSwarm>(256);
     let (mut swarm_jh, mut node_jh) = tokio::try_join!(
-        peyk::process_swarm(swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
-        node::run(
-            config,
-            control,
-            rx_from_swarm,
-            tx_to_swarm,
-            shutdown.clone()
-        ),
+        peyk::process_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
+        node::run(config, control, rx_from_swarm, tx_to_swarm, shutdown.clone()),
     )?;
     tokio::select! {
         r = &mut swarm_jh => {
@@ -71,7 +66,7 @@ async fn main() -> Result<()> {
             .context("`EXTERNAL_IP_ADDR` environment variable is missing")?,
         external_port: env::var("EXTERNAL_PORT")
             .context("`EXTERNAL_PORT` environment variable is missing")?,
-        zone: env::var("ZONE").unwrap_or("ME".to_string())
+        topic: "topic:gozara/storage-hint".to_string(),
     };
     // node config
     let config = Config {

@@ -22,6 +22,7 @@ use libp2p::{
     kad::QueryId
 };
 use sqlx::PgPool;
+use libp2p_stream::Control;
 use crate::admission::{
     MAX_CHUNKS_PER_BLOB, ToPortal,
 };
@@ -74,7 +75,7 @@ struct State {
 
     tx_swarm: mpsc::Sender<ToSwarm>,
 
-    blob_transfer_control: peyk::Control,
+    blob_transfer_control: Control,
     tx_transfer_outcome: mpsc::Sender<TransferOutcome>,
 
     // to gate i/o usage: 1 permit = 4MiBs or 1 chunk inflight
@@ -87,7 +88,7 @@ impl State {
         config: Config,
         db_pool: PgPool,
         tx_swarm: mpsc::Sender<ToSwarm>,
-        blob_transfer_control: peyk::Control,
+        blob_transfer_control: Control,
         tx_transfer_outcome: mpsc::Sender<TransferOutcome>
     ) -> Self {
         State {
@@ -141,6 +142,7 @@ impl State {
             .iter()
             .map(|hash| (*hash, LocalChunk::AwaitingAssignment))
             .collect();
+        info!(%id, "Blob is distributing.");
         self.local_blob = Some(LocalBlobContext {
             id,
             created_at: Instant::now(),
@@ -339,6 +341,7 @@ impl State {
         &mut self,
         peer: PeerId
     ) {
+        debug!(from = %peer, "Storage hint received.");
         self.storage_provider_hints.insert(peer, Instant::now());
     }
 
@@ -801,7 +804,7 @@ pub async fn run(
     mut rx_admission: mpsc::Receiver<ToPortal>,
     mut rx_handler: mpsc::Receiver<FromSwarm>,
     tx_swarm: mpsc::Sender<ToSwarm>,
-    blob_transfer_control: peyk::Control,
+    blob_transfer_control: Control,
     shutdown: CancellationToken
 ) -> Result<tokio::task::JoinHandle<()>> {
     //  setup blob transfer
