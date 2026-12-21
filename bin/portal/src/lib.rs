@@ -339,10 +339,10 @@ impl State {
 
     fn add_storage_hint(
         &mut self,
-        peer: PeerId
+        from: PeerId
     ) {
-        debug!(from = %peer, "Storage hint received.");
-        self.storage_provider_hints.insert(peer, Instant::now());
+        debug!(%from, "Received a new storage hint.");
+        self.storage_provider_hints.insert(from, Instant::now());
     }
 
     async fn handle_manifest(
@@ -802,7 +802,7 @@ pub async fn run(
     config: Config,
     db_pool: PgPool,
     mut rx_admission: mpsc::Receiver<ToPortal>,
-    mut rx_handler: mpsc::Receiver<FromSwarm>,
+    mut rx_from_swarm: mpsc::Receiver<FromSwarm>,
     tx_swarm: mpsc::Sender<ToSwarm>,
     blob_transfer_control: Control,
     shutdown: CancellationToken
@@ -829,7 +829,7 @@ pub async fn run(
                     state.maintain().await;
                 },
                 // swarm handlers
-                hm = rx_handler.recv() => match hm {
+                hm = rx_from_swarm.recv() => match hm {
                     Some(h_msg) => match h_msg {
                         // a gossip by storage providers
                         FromSwarm::StorageHint(peer) => {

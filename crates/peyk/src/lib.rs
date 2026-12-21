@@ -289,6 +289,7 @@ pub async fn process_swarm(
 ) -> Result<JoinHandle<()>> {
     let jh = tokio::spawn(async move {
         let storage_hint_topic = gossipsub::IdentTopic::new(topic);
+        let gossip_msg = bincode::serialize(&0u8).unwrap();
         // to update kademlia tables
         let mut timer_peer_discovery = IntervalStream::new(
             interval(Duration::from_secs(60))
@@ -312,13 +313,17 @@ pub async fn process_swarm(
                 r = rx.recv() =>  match r {
                     Some(m) => match m {
                         ToSwarm::WouldStore => {
-                            let g = bincode::serialize(&()).unwrap();
                             if let Err(e) = swarm
                                 .behaviour_mut()
                                 .gossipsub
-                                .publish(storage_hint_topic.clone(), g)
+                                .publish(storage_hint_topic.clone(), gossip_msg.clone())
                             {
-                                warn!(error = %e, "Failed to gossip `WouldStore`.");
+                                let mesh_peers: Vec<_> = swarm
+                                    .behaviour()
+                                    .gossipsub
+                                    .all_mesh_peers()
+                                    .collect();
+                                warn!(error = %e, ?mesh_peers, "Failed to gossip `WouldStore`.");
                             }
                         }
                         ToSwarm::PublishManifest { blob_id, manifest, expires_at, tx_reply } => {
@@ -435,10 +440,12 @@ pub async fn process_swarm(
                         let Some(peer) = message.source else { continue };
                         match bincode::deserialize::<u8>(&message.data) {
                             Ok(_) => {
-                                let _ = tx_handler.try_send(FromSwarm::StorageHint(peer));
+                                if let Err(e) = tx_handler.try_send(FromSwarm::StorageHint(peer)) {
+                                    warn!(error = %e, "Failed to send relay WouldStore message.");
+                                }
                             }
                             Err(e) => {
-                                debug!(%e, "Gossip message decode failed.");
+                                warn!(error = %e, "Gossip message decode failed.");
                             }
                         }
                     }

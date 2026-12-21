@@ -36,20 +36,20 @@ pub async fn init(
     let gossip_topic = p2p_config.topic.clone();
     let swarm = go_public(p2p_config)?;
     let blob_transfer_control = swarm.behaviour().blob_stream.new_control();
-    let (tx_swarm, rx_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
-    let (tx_handler, rx_handler) = mpsc::channel::<peyk::FromSwarm>(256);
+    let (tx_to_swarm, rx_to_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
+    let (tx_from_swarm, rx_from_swarm) = mpsc::channel::<peyk::FromSwarm>(256);
     let (tx_admission, rx_admission) = mpsc::channel::<ToPortal>(16);
 
     let storage_path_str = config.storage_path.clone();
     let bridge_addr = config.bridge_addr.clone();
     let (mut swarm_jh, mut portal_jh, mut bridge_jh) = tokio::try_join!(
-        peyk::process_swarm(gossip_topic, swarm, rx_swarm, tx_handler, shutdown.clone()),
+        peyk::process_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
         portal::run(
             config,
             db_pool.clone(),
             rx_admission,
-            rx_handler,
-            tx_swarm,
+            rx_from_swarm,
+            tx_to_swarm,
             blob_transfer_control,
             shutdown.clone()
         ),
