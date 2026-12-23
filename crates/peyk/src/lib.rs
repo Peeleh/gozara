@@ -279,7 +279,7 @@ pub enum FromSwarm {
     }
 }
 
-pub async fn process_swarm(
+pub async fn maintain_swarm(
     topic: String,
     mut swarm: Swarm<GlobalBehaviour>,
     mut rx: mpsc::Receiver<ToSwarm>,
@@ -330,7 +330,7 @@ pub async fn process_swarm(
                                 Ok(v) => v,
                                 Err(e) => {
                                     warn!(blob = %blob_id, error = %e,
-                                        "Failed to serialize the given manifest."
+                                        "Failed to serialize manifest."
                                     );
                                     continue
                                 }
@@ -358,9 +358,7 @@ pub async fn process_swarm(
                                     continue
                                 }
                             };
-                            debug!(blob = %blob_id, query = %query_id,
-                                "Publish manifest is initiated."
-                            );
+                            info!(blob = %blob_id, %query_id, "Publish manifest is initiated.");
                             let _ = tx_reply.send(query_id);
                         }
                         ToSwarm::LookupManifest { blobs } => {
@@ -479,15 +477,13 @@ pub async fn process_swarm(
                         else {
                             continue
                         };
-                        debug!(key = ?key, query = %query_id, stats = ?stats,
-                            succeeded = %succeeded, "Received PutRecord result."
-                        );
+                        debug!(?key, %query_id, ?stats, %succeeded, "Publish manifest result:");
 
                         if let Err(e) = tx_handler.try_send(FromSwarm::PublishManifestResult {
                             blob_id: id.to_owned(), query_id, succeeded
                         }) {
-                            debug!(blob = %id, error = %e,
-                                "Failed to notify the publish manifest result."
+                            warn!(blob = %id, error = %e,
+                                "Failed to notify publish manifest result:"
                             );
                         }
                     }

@@ -20,7 +20,7 @@ async fn init(
     let (tx_to_swarm, rx_to_swarm) = mpsc::channel::<peyk::ToSwarm>(16);
     let (tx_from_swarm, rx_from_swarm) = mpsc::channel::<peyk::FromSwarm>(256);
     let (mut swarm_jh, mut node_jh) = tokio::try_join!(
-        peyk::process_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
+        peyk::maintain_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
         node::run(config, control, rx_from_swarm, tx_to_swarm, shutdown.clone()),
     )?;
     tokio::select! {

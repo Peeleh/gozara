@@ -80,9 +80,7 @@ impl State {
                 .div_ceil(CHUNK_SIZE_IN_MIB as u32)
                 .checked_sub(filled_slots as u32)
                 .unwrap_or(256u32); // 1GiB
-        info!(cap_mibs = rem_storage_capacity_in_chunks * 4,
-            "Can store up to {rem_storage_capacity_in_chunks} chunks"
-        );
+        info!(%CHUNK_SIZE_IN_MIB, "Can store up to {rem_storage_capacity_in_chunks} chunks.");
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),

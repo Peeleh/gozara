@@ -162,6 +162,7 @@ impl State {
         query_id: QueryId,
         succeeded: bool
     ) {
+        info!(blob = %id, %query_id, "Publish manifest result: ");
         let Some(LocalBlobContext {
             id: local_id,
             blob: local_blob,
@@ -172,30 +173,26 @@ impl State {
         };
         // blob
         let LocalBlob::AwaitingPublishManifest { attempts, failed, .. } = local_blob else {
-            debug!(blob = %id, query_id = %query_id, "Unsolicited publish manifest result");
+            warn!("The local blob is not waiting for publish manifest result.");
             return
         };
         if id != *local_id {
-            debug!(blob = %local_id, incoming_blob = %id,
-                "Publish manifest Ids mismatch."
-            );
+            warn!(expected = %local_id, "Publish manifest Ids mismatch.");
             return
         }
         if !attempts.iter().any(|(ex_query_id, _)| *ex_query_id == query_id) {
-            debug!(query_id = %query_id, "Unsolicited publish manifest query result");
+            warn!("No such query_id for the published manifest.");
             return
         }
         if succeeded {
-            debug!(blob = %local_id, "Blob is now distributed globally.");
+            info!("Blob manifest is now published globally.");
             *local_blob = LocalBlob::Published;
             self.archive_local_blob();
         } else {
             *failed += 1;
             if *failed >= MAX_RETRIES {
                 *local_blob = LocalBlob::Failed;
-                debug!(blob = %local_id,
-                    "Max publish manifest retries reached, so blob has failed."
-                );
+                warn!("Max publish manifest retries reached.");
                 self.archive_local_blob();
             }
         }
@@ -314,7 +311,6 @@ impl State {
                 ),
                 _ => continue
             };
-            info!(chunk = %hash, to = %chosen_peer, "Assigned:");
             let inflight = Some(InflightPush {
                 to: chosen_peer,
                 created_at: now
@@ -702,7 +698,7 @@ impl State {
                     attempts: vec![],
                     failed: 0
                 };
-                info!(blob = %id, "All chunks are pushed, let's publish its manifest.");
+                info!(blob = %id, "All chunks are pushed, let's publish its manifest:");
                 self.publish_manifest().await;
             }
         } else {

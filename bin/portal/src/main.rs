@@ -43,7 +43,7 @@ pub async fn init(
     let storage_path_str = config.storage_path.clone();
     let bridge_addr = config.bridge_addr.clone();
     let (mut swarm_jh, mut portal_jh, mut bridge_jh) = tokio::try_join!(
-        peyk::process_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
+        peyk::maintain_swarm(gossip_topic, swarm, rx_to_swarm, tx_from_swarm, shutdown.clone()),
         portal::run(
             config,
             db_pool.clone(),
