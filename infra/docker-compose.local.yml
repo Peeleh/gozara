@@ -44,6 +44,10 @@ services:
       - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.11
       - EXTERNAL_PORT=20201
+      - NODE_STORAGE_CAPACITY=10
+      - NODE_STORAGE_PATH=/data/.gozara/chunks
+      - NODE_DOWNLOAD_ALLOWANCE=32
+      - NODE_UPLOAD_ALLOWANCE=20
     networks: { lab: { ipv4_address: 100.64.0.11 } }
     command: ["node"]
 

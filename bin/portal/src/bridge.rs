@@ -38,9 +38,7 @@ use peyk::protocol::CHUNK_SIZE;
 // max silence between frames
 const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn is_id_valid(
-    id: &str
-) -> bool {
+fn is_blob_id_valid(id: &str) -> bool {
     MagicTypeId::from_str(&id).is_ok()
 }
 
@@ -142,7 +140,6 @@ async fn hash_chunk(
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
     Ok(hash)
 }
 
@@ -194,8 +191,8 @@ async fn get_status(
     State(state): State<BridgeState>,
     Path(id): Path<String>
 ) -> Result<(StatusCode, String), Reject> {
-    if !is_id_valid(&id) {
-        debug!(id = %id, "Invalid Id.");
+    if !is_blob_id_valid(&id) {
+        warn!(%id, "Invalid blob Id, MTI decode failed.");
         return Err(Reject(StatusCode::BAD_REQUEST))
     }
     if let Some(status) = fetch_status_from_db(&id, &state.db_pool).await {
@@ -215,8 +212,8 @@ async fn gather_blob(
     State(state): State<BridgeState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Reject> {
-    if !is_id_valid(&id) {
-        debug!(id = %id, "Invalid Id.");
+    if !is_blob_id_valid(&id) {
+        warn!(%id, "Invalid blob Id, MTI decode failed.");
         return Err(Reject(StatusCode::BAD_REQUEST))
     }
     match fetch_status_from_db(&id, &state.db_pool).await {
@@ -260,51 +257,61 @@ async fn distribute_blob(
     headers: header::HeaderMap,
     body: Body
 ) -> Result<StatusCode, Reject> {
-    if !is_id_valid(&id) {
-        debug!(id = %id, "Invalid Id.");
+    if !is_blob_id_valid(&id) {
+        warn!(%id, "Invalid blob Id, MTI decode failed.");
         return Err(Reject(StatusCode::BAD_REQUEST))
     }
     // check for blob size first and whether we have enough budget to admit it
     let declared_blob_len: usize = headers.get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse().ok())
         .ok_or(StatusCode::LENGTH_REQUIRED)?;
+    info!(%id, size_mib = declared_blob_len as f32 / 1_048_576f32, "A new blob.");
     if declared_blob_len == 0 {
         return Err(StatusCode::BAD_REQUEST.into())
     }
-    let num_chunks = declared_blob_len.div_ceil(CHUNK_SIZE);
     if declared_blob_len > MAX_BLOB_SIZE {
         return Err(StatusCode::PAYLOAD_TOO_LARGE.into())
     }
+    let num_chunks = declared_blob_len.div_ceil(CHUNK_SIZE);
     let admission_permit = state.admission_budget.clone()
         .try_acquire_many_owned(num_chunks as u32)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        .map_err(|_| {
+            warn!("Failed to obtain storage permit for the blob.");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
     let admission = Admission::new(&id, state.db_pool.clone()).await?;
     // stream in chunks
     let mut stream = body.into_data_stream();
     let mut buf = BytesMut::with_capacity(CHUNK_SIZE);
     let mut chunks = Vec::with_capacity(num_chunks);
     let mut leaves = Vec::with_capacity(num_chunks);
-    let mut received = 0usize;
+    let mut bytes_received = 0usize;
     while let Some(frame) = timeout(BODY_IDLE_TIMEOUT, stream.next())
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
     {
-        let mut data = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
-        received += data.len();
-        if received > declared_blob_len {
+        let mut data = frame.map_err(|_| {
+            warn!(byte_index = 1 + bytes_received, "Data frame is corrupted");
+            StatusCode::BAD_REQUEST
+        })?;
+        bytes_received += data.len();
+        if bytes_received > declared_blob_len {
+            warn!("More bytes than initially declared.");
             return Err(StatusCode::BAD_REQUEST.into())
         }
         while !data.is_empty() {
             let take = (CHUNK_SIZE - buf.len()).min(data.len());
             buf.extend_from_slice(&data.split_to(take));
             if buf.len() == CHUNK_SIZE {
-                let full = std::mem::replace(&mut buf, BytesMut::with_capacity(CHUNK_SIZE)).freeze();
+                let full = std::mem::replace(&mut buf, BytesMut::with_capacity(CHUNK_SIZE))
+                    .freeze();
                 leaves.push(hash_chunk(state.hashing.clone(), &full).await?);
                 chunks.push(full);
             }
         }
     }
-    if received != declared_blob_len {
+    if bytes_received != declared_blob_len {
+        warn!(expected = %declared_blob_len, received = %bytes_received, "Blob lengths mismatch:");
         return Err(StatusCode::BAD_REQUEST.into())
     }
     if !buf.is_empty() {
@@ -331,9 +338,7 @@ async fn distribute_blob(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     admission.commit();
-    info!(%id, %num_chunks, size_mib = declared_blob_len as f32 / 1_048_576f32,
-        "Admitted a new blob."
-    );
+    info!(chunks = %num_chunks, "Blob is admitted.");
     Ok(StatusCode::CREATED)
 }
 

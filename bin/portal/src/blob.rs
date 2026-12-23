@@ -57,6 +57,7 @@ pub struct InflightPush {
     pub created_at: Instant
 }
 
+#[derive(Debug)]
 pub enum LocalChunk {
     AwaitingAssignment,
     Assigned {

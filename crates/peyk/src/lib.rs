@@ -40,7 +40,6 @@ use libp2p::{
     multiaddr::Protocol,
     PeerId,
 };
-use libp2p_stream::Control;
 use libp2p_quic as quic;
 
 #[derive(Debug, Clone)]

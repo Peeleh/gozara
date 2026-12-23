@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-use eyre::Result;
+use eyre::{eyre, Result};
 use tracing::{info, warn, debug};
 use tokio::{
     sync::{mpsc, oneshot, Semaphore},
@@ -80,7 +80,9 @@ impl State {
                 .div_ceil(CHUNK_SIZE_IN_MIB as u32)
                 .checked_sub(filled_slots as u32)
                 .unwrap_or(256u32); // 1GiB
-
+        info!(cap_mibs = rem_storage_capacity_in_chunks * 4,
+            "Can store up to {rem_storage_capacity_in_chunks} chunks"
+        );
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
@@ -144,13 +146,13 @@ impl State {
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
-        debug!(chunk = %hash, from = %from, "A new incoming pull request.");
+        warn!(chunk = %hash, from = %from, "Incoming pull request.");
         let Ok(permit) = self
             .upload_permit
             .clone()
             .try_acquire_owned()
         else {
-            debug!("Could not obtain an upload permit.");
+            warn!("Could not obtain an upload permit.");
             let _ = reply_tx.send(None);
             return
         };
@@ -165,7 +167,7 @@ impl State {
         };
         if !chunk_exists {
             let _ = reply_tx.send(None);
-            debug!("Missing chunk.");
+            warn!("Missing chunk.");
             return
         }
         if reply_tx.send(Some(
@@ -174,7 +176,7 @@ impl State {
                 permit
             }
         )).is_ok() {
-            debug!("Chunk upload is initiated.");
+            warn!("Chunk upload is initiated.");
             // todo: accounting flow
         }
     }
@@ -185,13 +187,13 @@ impl State {
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
-        debug!(chunk = %hash, from = %from, "A new incoming push request.");
+        info!(chunk = %hash, %from, "Incoming push request:");
         let Ok(permit) = self
             .download_permit
             .clone()
             .try_acquire_owned()
         else {
-            debug!("Could not obtain a download permit.");
+            warn!("Could not obtain a download permit.");
             let _ = reply_tx.send(None);
             return
         };
@@ -206,7 +208,7 @@ impl State {
         };
         if chunk_exists {
             let _ = reply_tx.send(None);
-            debug!("Chunk already exists.");
+            warn!("Chunk already exists.");
             return
         }
         if reply_tx.send(Some(
@@ -215,7 +217,7 @@ impl State {
                 permit
             }
         )).is_ok() {
-            debug!("Chunk download is initiated.");
+            info!("Chunk download is initiated.");
             // todo: accounting flow
         }
     }
@@ -227,10 +229,10 @@ impl State {
         succeeded: bool
     ) {
         if !succeeded {
-            debug!(chunk = %hash, from = %peer, "Incoming pull failed.");
+            warn!(chunk = %hash, to = %peer, "Push failed.");
             return
         }
-        debug!(chunk = %hash, from = %peer, "Incoming pull succeeded.");
+        info!(chunk = %hash, to = %peer, "Push succeeded.");
         // todo: accounting flow
     }
 
@@ -240,7 +242,7 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
-        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Incoming push outcome.");
+        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished.");
         if !succeeded {
             return
         }
@@ -257,7 +259,7 @@ impl State {
             }
             return
         }
-        debug!("Incoming push is safe to disk.");
+        info!("Chunk is saved to disk.");
     }
 
     async fn handle_outgoing_transfer_outcome(
@@ -302,12 +304,18 @@ pub async fn run(
         tx_incoming_transfer,
         tx_transfer_outcome.clone()
     );
+    if let Err(e) = tokio::fs::create_dir_all(&config.storage_path).await {
+        return Err(
+            eyre!("Failed to create the chunk storage dir({}): {:?}", config.storage_path, e)
+        )
+    }
     let state = State::new(
         config,
         db_pool,
         tx_to_swarm,
         blob_transfer_control,
     ).await;
+
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
     state.would_store();
@@ -315,7 +323,7 @@ pub async fn run(
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => {
-                    info!("Received shutdown request.");
+                    info!("shutdown request.");
                     break
                 },
                 _ = timer_cleanup.tick() => {

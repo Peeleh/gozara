@@ -72,17 +72,17 @@ async fn main() -> Result<()> {
     let config = Config {
         db_url: env::var("DATABASE_URL")
             .with_context(|| "`DATABASE_URL` environment variable is missing")?,
-        storage_capacity: env::var("STORAGE_CAPACITY")
+        storage_capacity: env::var("NODE_STORAGE_CAPACITY")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(10),
-        storage_path: env::var("STORAGE_PATH")
+        storage_path: env::var("NODE_STORAGE_PATH")
             .unwrap_or_else(|_| String::from("~/.gozara/chunks")),
-        download_allowance: env::var("DOWNLOAD_ALLOWANCE")
+        download_allowance: env::var("NODE_DOWNLOAD_ALLOWANCE")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(32),
-        upload_allowance: env::var("UPLOAD_ALLOWANCE")
+        upload_allowance: env::var("NODE_UPLOAD_ALLOWANCE")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(20),

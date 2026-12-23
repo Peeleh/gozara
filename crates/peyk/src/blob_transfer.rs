@@ -20,6 +20,7 @@ use std::{
 };
 use blake3::{Hash, OUT_LEN};
 use eyre::{eyre, Result};
+use tracing::{info, warn, debug};
 use futures::{
     io::{copy_buf, BufReader},
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, StreamExt,
@@ -33,7 +34,6 @@ use tokio::{
     time::{Instant, Duration, timeout}
 };
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
-use tracing::debug;
 
 pub const PUSH_PROTOCOL: StreamProtocol = StreamProtocol::new("/gozara/blob-push/1.0.0/");
 pub const PULL_PROTOCOL: StreamProtocol = StreamProtocol::new("/gozara/blob-pull/1.0.0/");
@@ -129,7 +129,7 @@ async fn finish<W: AsyncWrite + Unpin>(
     direction: Direction
 ) {
     if let Err(e) = io.close().await {
-        debug!(%peer, error = %e, direction = ?direction, "Unclean close.");
+        warn!(%peer, error = %e, direction = ?direction, "Unclean close(finish):");
     }
 }
 
@@ -138,12 +138,10 @@ async fn open_for_send(path: &Path) -> Result<(File, u32)> {
         .await
         .map_err(|e| eyre!("failed to open `{}`: {e}", path.display()))?;
     let size = file.metadata().await?.len();
-    let len = u32::try_from(size).map_err(|_| {
-        eyre!(
-            "`{}` is {size} bytes, too large for one frame",
-            path.display()
-        )
-    })?;
+    let len = u32::try_from(size)
+        .map_err(|_| {
+            eyre!("`{}` is {size} bytes, too large for one frame", path.display())
+        })?;
     Ok((file, len))
 }
 
@@ -173,10 +171,8 @@ async fn push_inner(
         .open_stream(peer, PUSH_PROTOCOL)
         .await
         .map_err(|e| eyre!("failed to open stream to {peer}: {e}"))?;
-
     write_frame(&mut stream, hash.as_slice()).await?;
     send_file(&mut stream, file, len).await?;
-
     let result = if read_tag(&mut stream).await? {
         Ok(())
     } else {
@@ -210,9 +206,9 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: true
                 })).await;
-                debug!(hash = %hash.to_hex(), to = %peer,
+                info!(chunk = %hash, %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Push finished with success."
+                    "Push finished:"
                 );
             }
             Ok(Err(e)) => {
@@ -222,9 +218,10 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                debug!(hash = %hash.to_hex(), to = %peer, error = %e,
+                warn!(chunk = %hash, %peer, error = %e,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Push failed.");
+                    "Push failed:"
+                );
             }
             Err(_) => {
                 let _ = tx_outcome.send(TransferOutcome::Outgoing(Outcome {
@@ -233,7 +230,7 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                debug!(chunk = %hash.to_hex(), to = %peer, "Push failed: timeout.");
+                warn!(chunk = %hash, %peer, "Push failed(timeout):");
             }
         }
     });
@@ -244,7 +241,10 @@ async fn receive_to_temp<R: AsyncRead + Unpin>(
     len: usize,
     dir: &Path,
 ) -> Result<(Hash, TempPath)> {
-    let (file, temp_path) = NamedTempFile::new_in(dir)?.into_parts();
+    let (file, temp_path) = NamedTempFile::new_in(dir)
+        .map_err(|e| eyre!("tempfile(at[{}]) creation failed: {},", dir.display(), e))?
+        .into_parts();
+    debug!("created tempfile {:?}", file.metadata()?);
     let mut file = File::from_std(file).compat_write();
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; IO_BUF_LEN];
@@ -264,13 +264,9 @@ async fn receive_to_temp<R: AsyncRead + Unpin>(
 }
 
 fn persist(temp_path: TempPath, dest: &Path) -> Result<()> {
-    temp_path.persist(dest).map_err(|e| {
-        eyre!(
-            "failed to move payload to `{}`: {}",
-            dest.display(),
-            e.error
-        )
-    })
+    temp_path
+        .persist(dest)
+        .map_err(|e| eyre!("failed to move payload to `{}`: {}", dest.display(), e.error))
 }
 
 async fn pull_inner(
@@ -327,9 +323,9 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: true
                 })).await;
-                debug!(from = %peer, hash = %hash.to_hex(),
+                info!(chunk = %hash, %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Pull finished with success."
+                    "Pull finished:"
                 );
             }
             Ok(Err(e)) => {
@@ -339,9 +335,9 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                debug!(from = %peer, hash = %hash.to_hex(), error = %e,
+                warn!(chunk = %hash, %peer, error = %e,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Pull failed."
+                    "Pull failed:"
                 );
             }
             Err(_) => {
@@ -351,7 +347,7 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                debug!(chunk = %hash.to_hex(), from = %peer, "Pull failed: timeout.");
+                warn!(chunk = %hash, %peer, "Pull failed(timeout):");
             }
         }
     });
@@ -374,15 +370,15 @@ async fn handle_incoming_push(
     let expected_hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
-            debug!(peer = %peer, error = %e, "Incoming push failed: read_hash.");
+            warn!(%peer, error = %e, "Incoming push failed(read_hash):");
             return Err(None)
         }
     };
     let len = match read_len(&mut stream, max_payload_len).await {
         Ok(l) => l,
         Err(e) => {
-            debug!(peer = %peer, chunk = %expected_hash, error = %e,
-                "Incoming push failed: read_len."
+            warn!(%peer, chunk = %expected_hash, error = %e,
+                "Incoming push failed(read_len):"
             );
             return Err(Some(expected_hash))
         }
@@ -404,8 +400,8 @@ async fn handle_incoming_push(
     let Some(dir) = push_permit.path.parent() else {
         let reason = "internal error";
         let _ = write_rejection(&mut stream, reason).await;
-        debug!(peer = %peer, chunk = %expected_hash, path = %push_permit.path.display(),
-            "Incoming push failed: no parent directory."
+        warn!(%peer, chunk = %expected_hash, path = %push_permit.path.display(),
+            "Incoming push failed(no parent directory): "
         );
         return Err(Some(expected_hash))
     };
@@ -415,18 +411,18 @@ async fn handle_incoming_push(
     if actual_hash != expected_hash {
         let reason = format!("integrity check failed (got {actual_hash})");
         let _ = write_rejection(&mut stream, &reason).await;
-        debug!(expected = %expected_hash, actual = %actual_hash.to_hex(),
-            "Incoming push failed: hash mismatch."
+        warn!(expected = %expected_hash, actual = %actual_hash.to_hex(),
+            "Incoming push failed(hash mismatch):"
         );
         return Err(Some(expected_hash))
     }
     if let Err(e) = persist(temp_path, &push_permit.path){
-        debug!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed: persist.");
+        warn!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed(persist):");
         return Err(Some(expected_hash))
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        debug!(peer = %peer, chunk = %expected_hash, error = %e,
-            "Incoming push failed: write tag(yes)."
+        warn!(peer = %peer, chunk = %expected_hash, error = %e,
+            "Incoming push failed(write tag[yes]):"
         );
         return Err(Some(expected_hash))
     }
@@ -468,7 +464,7 @@ pub fn accept_pushes(
                         }
                     }
                     Err(_) => {
-                        debug!(from = %peer, "Incoming push failed: timeout.");
+                        warn!(%peer, "Incoming push failed(timeout):");
                         // todo: release the permit
                     }
                 }
@@ -485,7 +481,7 @@ async fn handle_incoming_pull(
     let hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
-            debug!(from = %peer, error = %e, "Incoming pull failed: read_hash.");
+            warn!(%peer, error = %e, "Incoming pull failed(read_hash):");
             return Err(None)
         }
     };
@@ -507,12 +503,12 @@ async fn handle_incoming_pull(
     let (file, len) = match open_for_send(&pull_permit.path).await {
         Ok((f, l)) => (f, l),
         Err(e) => {
-            debug!(from = %peer, error = %e, "Incoming pull failed: open_for_send.");
+            warn!(%peer, error = %e, "Incoming pull failed(open_for_send):");
             return Err(Some(hash))
         }
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        debug!(from = %peer, error = %e, "Incoming pull failed: write tag(yes).");
+        warn!(%peer, error = %e, "Incoming pull failed(write tag[yes]):");
         return Err(Some(hash))
     }
     if send_file(&mut stream, file, len).await.is_err() {
@@ -555,7 +551,7 @@ pub fn accept_pulls(
                         }
                     }
                     Err(_) => {
-                        debug!(from = %peer, "Incoming pull failed: timeout.");
+                        warn!(%peer, "Incoming pull failed(timeout):");
                         // todo: release the permit
                     }
                 }

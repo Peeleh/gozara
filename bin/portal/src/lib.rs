@@ -142,7 +142,10 @@ impl State {
             .iter()
             .map(|hash| (*hash, LocalChunk::AwaitingAssignment))
             .collect();
-        info!(%id, "Blob is distributing.");
+        if merkle_leaves.len() != chunks.len() {
+            warn!("Blob containts duplicate chunks.");
+        }
+        info!(%id, ?chunks, "Blob is scheduled for distributiion.");
         self.local_blob = Some(LocalBlobContext {
             id,
             created_at: Instant::now(),
@@ -205,7 +208,7 @@ impl State {
             ..
         }) = self.local_blob.as_mut()
         else {
-            debug!("The local blob is not publishing manifest.");
+            warn!("Local blob is not `publishing manifest`.");
             return
         };
         let (tx_reply, rx) = oneshot::channel::<QueryId>();
@@ -222,21 +225,17 @@ impl State {
             let query_id = match rx.await {
                 Ok(r) => r,
                 Err(_) => {
-                    debug!("Publish manifest reply channel is closed.");
+                    warn!("Publish manifest reply channel is closed.");
                     return
                 }
             };
-            debug!(blob = %id, "Manifest is now being published.");
+            info!(blob = %id, "Manifest is now being published.");
             attempts.push((query_id, Instant::now()));
         }
     }
 
     fn archive_local_blob(&mut self) {
-        let Some(LocalBlobContext {
-            id,
-            ..
-        }) = self.local_blob.take()
-        else {
+        let Some(LocalBlobContext { id, .. }) = self.local_blob.take() else {
             return
         };
         info!(blob = %id, "Archiving local blob.");
@@ -263,7 +262,7 @@ impl State {
             .map(|(peer, _)| *peer)
             .collect();
         if peers.is_empty() {
-            debug!("No eligible peers to assign chunks.");
+            warn!("No eligible peers to assign chunks to.");
             return
         }
         let is_eligible = |lc: &LocalChunk, peers: &[PeerId]| match lc {
@@ -299,8 +298,8 @@ impl State {
                 .clone()
                 .try_acquire_owned()
             else {
-                debug!(to = %chosen_peer, hash = %hash_hex,
-                    "Could not get an upload permit for transfer."
+                warn!(to = %chosen_peer, hash = %hash_hex,
+                    "No upload permit for the push:"
                 );
                 break
             };
@@ -315,6 +314,7 @@ impl State {
                 ),
                 _ => continue
             };
+            info!(chunk = %hash, to = %chosen_peer, "Assigned:");
             let inflight = Some(InflightPush {
                 to: chosen_peer,
                 created_at: now
@@ -325,7 +325,7 @@ impl State {
                 failed
             };
             // push it
-            debug!(chunk = %hash_hex, to = %chosen_peer, "Chunk push is initiated.");
+            info!(chunk = %hash_hex, to = %chosen_peer, "Push is initiated.");
             blob_transfer::push(
                 self.blob_transfer_control.clone(),
                 chosen_peer,
@@ -356,11 +356,11 @@ impl State {
             ..
         }) = self.remote_blob.as_mut()
         else {
-            debug!(blob = %id, "Unsolicited blob manifest.");
+            warn!(blob = %id, "Unsolicited blob manifest.");
             return
         };
         if *remote_id != id {
-            debug!(expected = %remote_id, given = %id, "Blob manifest Ids mismatch.");
+            warn!(expected = %remote_id, given = %id, "Blob manifest Ids mismatch.");
             return
         }
         match remote_blob {
@@ -599,8 +599,8 @@ impl State {
                                 permit,
                                 self.tx_transfer_outcome.clone(),
                             );
-                            debug!(chunk = %hash.to_hex(), from = %peer, attempt_no = %attempts,
-                                "Chunk pull is initiated."
+                            info!(chunk = %hash, from = %peer, attempt_no = %attempts,
+                                "Pull is initiated: "
                             );
                         }
                         RemoteChunk::Failed => {
@@ -654,37 +654,31 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
-        let Some(LocalBlobContext {
-            blob: local_blob,
-            ..
-        }) = self.local_blob.as_mut()
-        else {
-            debug!("No local blob.");
+        info!(chunk = %hash, %to, %succeeded, "Received push outcome:");
+        let Some(LocalBlobContext { id, blob: local_blob, .. }) = self.local_blob.as_mut() else {
+            warn!("No local blob.");
             return
         };
-        debug!(chunk = %hash.to_hex(), to = %to, succeeded = %succeeded,
-            "A new outcome for the local blob."
-        );
-        let LocalBlob::Distributing { root_hash, merkle_leaves, chunks, .. } = local_blob
-        else {
-            debug!("Local blob is no distributing.");
+        info!(chunk = %hash, %to, %succeeded, "Push is finished:");
+        let LocalBlob::Distributing { root_hash, merkle_leaves, chunks, .. } = local_blob else {
+            warn!("The local blob is no distributing.");
             return
         };
         let Some(chunk) = chunks.get_mut(&hash) else {
-            debug!("Unsolicited chunk.");
+            warn!("Unsolicited chunk.");
             return
         };
         let LocalChunk::Assigned { inflight, failed, .. } = chunk else {
-            debug!("Not pushing.");
+            warn!("Not pushing.");
             return
         };
         let Some(InflightPush { to: ex_to, .. }) = inflight else {
-            debug!("No active inflight push.");
+            warn!("No active inflight push.");
             // todo: late success
             return
         };
         if *ex_to != to {
-            debug!(expected = %ex_to, "Peers do not match.");
+            warn!(expected = %ex_to, "Peers do not match:");
             return
         }
         if succeeded {
@@ -708,6 +702,7 @@ impl State {
                     attempts: vec![],
                     failed: 0
                 };
+                info!(blob = %id, "All chunks are pushed, let's publish its manifest.");
                 self.publish_manifest().await;
             }
         } else {
