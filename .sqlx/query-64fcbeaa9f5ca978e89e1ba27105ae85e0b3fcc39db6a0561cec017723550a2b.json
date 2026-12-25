@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE blobs SET status = $1 WHERE id = $2",
+  "query": "UPDATE blobs SET status = $1, updated_at = NOW() WHERE id = $2",
   "describe": {
     "columns": [],
     "parameters": {
@@ -23,5 +23,5 @@
     },
     "nullable": []
   },
-  "hash": "73cb4630cc37c7247395152517348e51f2529a77c08d47750b4793cd801a3e26"
+  "hash": "64fcbeaa9f5ca978e89e1ba27105ae85e0b3fcc39db6a0561cec017723550a2b"
 }

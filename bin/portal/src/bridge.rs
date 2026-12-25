@@ -26,6 +26,7 @@ use axum::{
 };
 use mti::prelude::{V7, MagicTypeId, MagicTypeIdExt};
 use sqlx::postgres::PgPool;
+use chrono::{DateTime, Utc};
 use crate::blake3_wrapper::Blake3;
 use crate::admission::{
     MAX_BLOB_SIZE,
@@ -45,15 +46,15 @@ fn is_blob_id_valid(id: &str) -> bool {
 async fn fetch_status_from_db(
     id: &str,
     db_pool: &PgPool
-) -> Option<BlobStatus> {
+) -> Option<(BlobStatus, DateTime<Utc>, DateTime<Utc>)> {
     match sqlx::query!(
-        r#"SELECT status AS "status: BlobStatus" from blobs WHERE id = $1"#,
+        r#"SELECT status AS "status: BlobStatus", created_at, updated_at from blobs WHERE id = $1"#,
         id
     )
     .fetch_optional(db_pool)
     .await
     {
-        Ok(Some(row)) => Some(row.status),
+        Ok(Some(row)) => Some((row.status, row.created_at, row.updated_at)),
         Ok(None) => None,
         Err(e) => {
             warn!(blob = %id, error = %e, "Failed to fetch status from the DB:");
@@ -195,11 +196,13 @@ async fn get_status(
         warn!(%id, "Invalid blob Id, MTI decode failed.");
         return Err(Reject(StatusCode::BAD_REQUEST))
     }
-    if let Some(status) = fetch_status_from_db(&id, &state.db_pool).await {
+    if let Some((status, created_at, updated_at)) =
+        fetch_status_from_db(&id, &state.db_pool).await
+    {
         match status {
             BlobStatus::Gathering | BlobStatus::Distributing =>
-                Ok((StatusCode::ACCEPTED, format!("{status:?}"))),
-            BlobStatus::Published => Ok((StatusCode::OK, format!("{status:?}"))),
+                Ok((StatusCode::ACCEPTED, format!("{status:?}: {created_at}"))),
+            BlobStatus::Published => Ok((StatusCode::OK, format!("{status:?}: {updated_at}"))),
             BlobStatus::Failed => Err(StatusCode::BAD_GATEWAY.into())
         }
     } else {
@@ -217,7 +220,7 @@ async fn gather_blob(
         return Err(Reject(StatusCode::BAD_REQUEST))
     }
     match fetch_status_from_db(&id, &state.db_pool).await {
-        Some(s) => match s {
+        Some((s, _, _)) => match s {
             BlobStatus::Gathering => Ok(StatusCode::ACCEPTED),
             BlobStatus::Distributing => Err(StatusCode::CONFLICT.into()),
             BlobStatus::Published => Ok(StatusCode::OK),

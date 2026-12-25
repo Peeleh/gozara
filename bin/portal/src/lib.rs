@@ -137,7 +137,7 @@ impl State {
         }
         let base_path = self.storage_path.as_path().join(&id);
         if let Err(e) = tokio::fs::create_dir_all(&base_path).await {
-            warn!(blob = %id, error = %e, "Failed to create the local blob folder.");
+            warn!(blob = %id, error = %e, "Failed to create the local blob folder:");
             return
         }
         let chunks: HashMap<Hash, LocalChunk> = merkle_leaves
@@ -147,7 +147,7 @@ impl State {
         if merkle_leaves.len() != chunks.len() {
             warn!("Blob containts duplicate chunks.");
         }
-        info!(%id, ?chunks, "Blob is scheduled for distributiion.");
+        info!(%id, "Blob is scheduled for distributiion:");
         self.local_blob = Some(LocalBlobContext {
             id,
             created_at: Instant::now(),
@@ -179,7 +179,7 @@ impl State {
             return
         };
         if id != *local_id {
-            warn!(expected = %local_id, "Publish manifest Ids mismatch.");
+            warn!(expected = %local_id, "Publish manifest Ids mismatch:");
             return
         }
         if !attempts.iter().any(|(ex_query_id, _)| *ex_query_id == query_id) {
@@ -236,7 +236,7 @@ impl State {
             return
         };
         let db_updated = match sqlx::query!(
-            "UPDATE blobs SET status = $1 WHERE id = $2",
+            "UPDATE blobs SET status = $1, updated_at = NOW() WHERE id = $2",
             final_db_status.clone() as BlobStatus,
             &id,
         )
