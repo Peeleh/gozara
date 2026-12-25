@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE blobs SET status = $1 WHERE id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "status",
+            "kind": {
+              "Enum": [
+                "gathering",
+                "distributing",
+                "published",
+                "failed"
+              ]
+            }
+          }
+        },
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73cb4630cc37c7247395152517348e51f2529a77c08d47750b4793cd801a3e26"
+}

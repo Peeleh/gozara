@@ -24,7 +24,9 @@ use libp2p::{
 use sqlx::PgPool;
 use libp2p_stream::Control;
 use crate::admission::{
-    MAX_CHUNKS_PER_BLOB, ToPortal,
+    BlobStatus,
+    MAX_CHUNKS_PER_BLOB,
+    ToPortal,
 };
 use common::BLOB_TTL;
 use crate::blob::{
@@ -156,7 +158,7 @@ impl State {
         self.assign_chunks();
     }
 
-    fn handle_publish_manifest_result(
+    async fn handle_publish_manifest_result(
         &mut self,
         id: String,
         query_id: QueryId,
@@ -186,14 +188,12 @@ impl State {
         }
         if succeeded {
             info!("Blob manifest is now published globally.");
-            *local_blob = LocalBlob::Published;
-            self.archive_local_blob();
+            self.archive_local_blob(BlobStatus::Published).await;
         } else {
             *failed += 1;
             if *failed >= MAX_RETRIES {
-                *local_blob = LocalBlob::Failed;
                 warn!("Max publish manifest retries reached.");
-                self.archive_local_blob();
+                self.archive_local_blob(BlobStatus::Failed).await;
             }
         }
     }
@@ -231,12 +231,26 @@ impl State {
         }
     }
 
-    fn archive_local_blob(&mut self) {
+    async fn archive_local_blob(&mut self, final_db_status: BlobStatus) {
         let Some(LocalBlobContext { id, .. }) = self.local_blob.take() else {
             return
         };
-        info!(blob = %id, "Archiving local blob.");
-        // todo: archival
+        let db_updated = match sqlx::query!(
+            "UPDATE blobs SET status = $1 WHERE id = $2",
+            final_db_status.clone() as BlobStatus,
+            &id,
+        )
+        .execute(&self.db_pool)
+        .await {
+            Ok(result) => {
+                result.rows_affected() > 0
+            }
+            Err(e) => {
+                warn!(error = %e, "DB update failed(local blob archival):");
+                false
+            }
+        };
+        info!(blob = %id, status = ?final_db_status, %db_updated, "Local blob is archived.");
     }
 
     fn assign_chunks(&mut self) {
@@ -456,8 +470,7 @@ impl State {
         };
         let now = Instant::now();
         if now.duration_since(*blob_created_at).as_secs() > BLOB_STALE_DEADLINE {
-            *local_blob = LocalBlob::Failed;
-            self.archive_local_blob();
+            self.archive_local_blob(BlobStatus::Failed).await;
             return
         }
         match local_blob {
@@ -469,8 +482,7 @@ impl State {
                         .as_secs()
                         > BLOB_STALE_DEADLINE
                 {
-                    *local_blob = LocalBlob::Failed;
-                    self.archive_local_blob();
+                    self.archive_local_blob(BlobStatus::Failed).await;
                     return
                 }
                 if !attempts.is_empty()
@@ -708,8 +720,7 @@ impl State {
             if *attempts >= MAX_RETRIES {
                 *chunk = LocalChunk::Failed;
                 // todo: early fail; wait for all inflight pushes to finish
-                *local_blob = LocalBlob::Failed;
-                self.archive_local_blob();
+                self.archive_local_blob(BlobStatus::Failed).await;
             }
         }
     }
@@ -832,7 +843,7 @@ pub async fn run(
                         FromSwarm::PublishManifestResult { blob_id, query_id, succeeded } => {
                             state.handle_publish_manifest_result(
                                 blob_id, query_id, succeeded
-                            );
+                            ).await;
                         }
                         FromSwarm::ManifestIsReady { id, manifest } => {
                             state.handle_manifest(id, manifest).await;

@@ -56,7 +56,7 @@ async fn fetch_status_from_db(
         Ok(Some(row)) => Some(row.status),
         Ok(None) => None,
         Err(e) => {
-            warn!(blob = %id, error = %e, "Failed to fetch status from the DB.");
+            warn!(blob = %id, error = %e, "Failed to fetch status from the DB:");
             None
         }
     }
@@ -199,7 +199,7 @@ async fn get_status(
         match status {
             BlobStatus::Gathering | BlobStatus::Distributing =>
                 Ok((StatusCode::ACCEPTED, format!("{status:?}"))),
-            BlobStatus::Finished => Ok((StatusCode::OK, format!("{status:?}"))),
+            BlobStatus::Published => Ok((StatusCode::OK, format!("{status:?}"))),
             BlobStatus::Failed => Err(StatusCode::BAD_GATEWAY.into())
         }
     } else {
@@ -220,7 +220,7 @@ async fn gather_blob(
         Some(s) => match s {
             BlobStatus::Gathering => Ok(StatusCode::ACCEPTED),
             BlobStatus::Distributing => Err(StatusCode::CONFLICT.into()),
-            BlobStatus::Finished => Ok(StatusCode::OK),
+            BlobStatus::Published => Ok(StatusCode::OK),
             BlobStatus::Failed => Err(StatusCode::BAD_GATEWAY.into())
         }
         None => {

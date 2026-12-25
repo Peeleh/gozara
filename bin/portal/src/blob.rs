@@ -80,6 +80,7 @@ impl LocalChunk {
     }
 }
 
+#[derive(Debug)]
 pub enum LocalBlob {
     Distributing {
         root_hash: Hash,

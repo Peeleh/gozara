@@ -13,7 +13,7 @@
               "Enum": [
                 "gathering",
                 "distributing",
-                "finished",
+                "published",
                 "failed"
               ]
             }
