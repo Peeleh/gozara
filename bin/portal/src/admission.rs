@@ -11,7 +11,7 @@ pub const MAX_BLOB_SIZE: usize = 1 << 29;
 pub const MAX_CHUNKS_PER_BLOB: usize = 1 << 7;
 
 #[derive(sqlx::Type, Debug, Clone)]
-#[sqlx(type_name = "status", rename_all = "lowercase")]
+#[sqlx(type_name = "blob_status", rename_all = "lowercase")]
 pub enum BlobStatus {
     Gathering,
     Distributing,

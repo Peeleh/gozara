@@ -120,7 +120,7 @@ impl State {
                 warn!(error = %e, "Failed to send `WouldStore` message to swarm.");
             }
         } else {
-            warn!("No permits to store");
+            warn!("No permits to store.");
         }
     }
 
@@ -179,6 +179,20 @@ impl State {
         }
     }
 
+    async fn handle_incoming_pull_outcome(
+        &self,
+        peer: PeerId,
+        hash: Hash,
+        succeeded: bool
+    ) {
+        if !succeeded {
+            warn!(chunk = %hash, to = %peer, "Push failed.");
+            return
+        }
+        info!(chunk = %hash, to = %peer, "Push succeeded.");
+        // todo: accounting flow
+    }
+
     async fn handle_incoming_push_request(
         &self,
         from: PeerId,
@@ -220,27 +234,13 @@ impl State {
         }
     }
 
-    async fn handle_incoming_pull_outcome(
-        &self,
-        peer: PeerId,
-        hash: Hash,
-        succeeded: bool
-    ) {
-        if !succeeded {
-            warn!(chunk = %hash, to = %peer, "Push failed.");
-            return
-        }
-        info!(chunk = %hash, to = %peer, "Push succeeded.");
-        // todo: accounting flow
-    }
-
     async fn handle_incoming_push_outcome(
         &self,
         peer: PeerId,
         hash: Hash,
         succeeded: bool
     ) {
-        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished.");
+        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished:");
         if !succeeded {
             return
         }
