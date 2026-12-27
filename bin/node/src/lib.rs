@@ -70,7 +70,7 @@ impl State {
         {
             Ok(result) => result.count.unwrap_or_default(),
             Err(e) => {
-                warn!(error = %e, "Failed to fetch total number of existing chunks from the DB.");
+                warn!(error = %e, "Failed to fetch total number of existing chunks from the DB:");
                 0i64
             }
         };
@@ -245,15 +245,15 @@ impl State {
             return
         }
         if let Err(e) = sqlx::query!(
-            r#"INSERT INTO node_chunks(hash) VALUES($1) ON CONFLICT DO NOTHING;"#,
-            hash.to_hex().to_string(),
+            r#"INSERT INTO node_chunks(hash) VALUES($1)"#,
+            hash.to_string(),
         )
         .execute(&self.db_pool)
         .await {
-            warn!(error = %e, "DB insert failed.");
+            warn!(error = %e, "DB insert failed:");
             let chunk_path = self.storage_path.as_path().join(hash.to_hex().to_string());
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                warn!(error = %e, "Failed to delete the `DB insert failed` file.");
+                warn!(error = %e, "Failed to delete the `DB insert failed` file:");
             }
             return
         }
