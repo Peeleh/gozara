@@ -202,7 +202,7 @@ async fn get_status(
         match status {
             BlobStatus::Gathering | BlobStatus::Distributing =>
                 Ok((StatusCode::ACCEPTED, format!("{status:?}: {created_at}"))),
-            BlobStatus::Published => Ok((StatusCode::OK, format!("{status:?}: {updated_at}"))),
+            BlobStatus::Finished => Ok((StatusCode::OK, format!("{status:?}: {updated_at}"))),
             BlobStatus::Failed => Err(StatusCode::BAD_GATEWAY.into())
         }
     } else {
@@ -223,7 +223,7 @@ async fn gather_blob(
         Some((s, _, _)) => match s {
             BlobStatus::Gathering => Ok(StatusCode::ACCEPTED),
             BlobStatus::Distributing => Err(StatusCode::CONFLICT.into()),
-            BlobStatus::Published => Ok(StatusCode::OK),
+            BlobStatus::Finished => Ok(StatusCode::OK),
             BlobStatus::Failed => Err(StatusCode::BAD_GATEWAY.into())
         }
         None => {

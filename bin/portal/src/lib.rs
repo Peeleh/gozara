@@ -188,7 +188,7 @@ impl State {
         }
         if succeeded {
             info!("Blob manifest is now published globally.");
-            self.archive_local_blob(BlobStatus::Published).await;
+            self.archive_local_blob(BlobStatus::Finished).await;
         } else {
             *failed += 1;
             if *failed >= MAX_RETRIES {
@@ -382,8 +382,7 @@ impl State {
                         "Failed to create a folder for the remote blob."
                     );
                     // todo: early fail
-                    *remote_blob = RemoteBlob::Failed;
-                    self.archive_remote_blob();
+                    self.archive_remote_blob(BlobStatus::Failed).await;
                     return
                 }
                 let BlobManifest {
@@ -511,8 +510,7 @@ impl State {
         };
         let now = Instant::now();
         if now.duration_since(*blob_created_at).as_secs() > BLOB_STALE_DEADLINE {
-            *remote_blob = RemoteBlob::Failed;
-            self.archive_remote_blob();
+            self.archive_remote_blob(BlobStatus::Failed).await;
             return
         }
         match remote_blob {
@@ -524,8 +522,7 @@ impl State {
                         > MANIFEST_LOOKUP_DEADLINE
                     {
                         warn!(blob = %id, "Cannot request more manifest lookups: timeout reached.");
-                        *remote_blob = RemoteBlob::Failed;
-                        self.archive_remote_blob();
+                        self.archive_remote_blob(BlobStatus::Failed).await;
                         return
                     }
                     if now
@@ -541,8 +538,7 @@ impl State {
                     warn!(blob = %id,
                         "Cannot request more manifest lookups: max retries attempted."
                     );
-                    *remote_blob = RemoteBlob::Failed;
-                    self.archive_remote_blob();
+                    self.archive_remote_blob(BlobStatus::Failed).await;
                     return
                 }
                 if let Err(e) = self.tx_swarm.send(ToSwarm::LookupManifest {
@@ -589,8 +585,7 @@ impl State {
                             else {
                                 *chunk = RemoteChunk::Failed;
                                 // todo: too early a fail
-                                *remote_blob = RemoteBlob::Failed;
-                                self.archive_remote_blob();
+                                self.archive_remote_blob(BlobStatus::Failed).await;
                                 return
                             };
                             *inflight = Some(InflightPull {
@@ -608,7 +603,7 @@ impl State {
                                 self.tx_transfer_outcome.clone(),
                             );
                             info!(chunk = %hash, from = %peer, attempt_no = %attempts,
-                                "Pull is initiated: "
+                                "Pull is initiated:"
                             );
                         }
                         RemoteChunk::Failed => {
@@ -619,8 +614,7 @@ impl State {
                 }
                 // todo: wait for inflight pulls to finish
                 if chunks.values().any(|c| matches!(c, RemoteChunk::Failed)) {
-                    *remote_blob = RemoteBlob::Failed;
-                    self.archive_remote_blob();
+                    self.archive_remote_blob(BlobStatus::Failed).await;
                 }
             },
             RemoteBlob::Failed => {
@@ -644,16 +638,26 @@ impl State {
         self.check_for_new_blob_requests().await;
     }
 
-    fn archive_remote_blob(&mut self) {
-        let Some(RemoteBlobContext {
-            id,
-            ..
-        }) = self.remote_blob.take()
-        else {
+    async fn archive_remote_blob(&mut self, final_db_status: BlobStatus) {
+        let Some(RemoteBlobContext { id, .. }) = self.remote_blob.take() else {
             return
         };
-        debug!(blob = %id, "Archiving remote blob.");
-        // todo: archival
+        let db_updated = match sqlx::query!(
+            "UPDATE blobs SET status = $1, updated_at = NOW() WHERE id = $2",
+            final_db_status.clone() as BlobStatus,
+            &id,
+        )
+        .execute(&self.db_pool)
+        .await {
+            Ok(result) => {
+                result.rows_affected() > 0
+            }
+            Err(e) => {
+                warn!(error = %e, "DB update failed(remote blob archival):");
+                false
+            }
+        };
+        info!(blob=%id, status = ?final_db_status, %db_updated, "Remote blob is archived.");
     }
 
     async fn handle_transfer_outcome_for_local_blob(
@@ -725,7 +729,7 @@ impl State {
         }
     }
 
-    fn handle_transfer_outcome_for_remote_blob(
+    async fn handle_transfer_outcome_for_remote_blob(
         &mut self,
         from: PeerId,
         hash: Hash,
@@ -765,7 +769,7 @@ impl State {
         if succeeded {
             *chunk = RemoteChunk::Pulled(from);
             if chunks.values().all(|c| matches!(c, RemoteChunk::Pulled(_))) {
-                self.archive_remote_blob();
+                self.archive_remote_blob(BlobStatus::Finished).await;
             }
         } else {
             let attempts = failed.entry(from).or_default();
@@ -774,8 +778,7 @@ impl State {
             if *attempts >= MAX_RETRIES {
                 *chunk = RemoteChunk::Failed;
                 // todo: early fail; wait for all inflight pulls to finish
-                *remote_blob = RemoteBlob::Failed;
-                self.archive_remote_blob();
+                self.archive_remote_blob(BlobStatus::Failed).await;
             }
         }
     }
@@ -789,7 +792,7 @@ impl State {
     ) {
         match direction {
             Direction::Pull => {
-                self.handle_transfer_outcome_for_remote_blob(from, hash, succeeded);
+                self.handle_transfer_outcome_for_remote_blob(from, hash, succeeded).await;
                 self.maintain_remote_blob().await;
             }
             Direction::Push => {

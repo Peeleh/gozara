@@ -2,7 +2,7 @@
 CREATE TYPE status AS ENUM (
     'gathering',
     'distributing',
-    'published',
+    'finished',
     'failed'
 );
 

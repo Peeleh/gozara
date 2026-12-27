@@ -15,7 +15,7 @@ pub const MAX_CHUNKS_PER_BLOB: usize = 1 << 7;
 pub enum BlobStatus {
     Gathering,
     Distributing,
-    Published,
+    Finished,
     Failed,
 }
 

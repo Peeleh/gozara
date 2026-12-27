@@ -206,7 +206,7 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: true
                 })).await;
-                info!(chunk = %hash, %peer,
+                info!(chunk = %hash, to = %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
                     "Push finished:"
                 );
@@ -218,7 +218,7 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, %peer, error = %e,
+                warn!(chunk = %hash, to = %peer, error = %e,
                     duration = Instant::now().duration_since(onset).as_secs(),
                     "Push failed:"
                 );
@@ -230,7 +230,7 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, %peer, "Push failed(timeout):");
+                warn!(chunk = %hash, to = %peer, "Push failed(timeout):");
             }
         }
     });
@@ -323,7 +323,7 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: true
                 })).await;
-                info!(chunk = %hash, %peer,
+                info!(chunk = %hash, from = %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
                     "Pull finished:"
                 );
@@ -335,7 +335,7 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, %peer, error = %e,
+                warn!(chunk = %hash, from = %peer, error = %e,
                     duration = Instant::now().duration_since(onset).as_secs(),
                     "Pull failed:"
                 );
@@ -347,7 +347,7 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, %peer, "Pull failed(timeout):");
+                warn!(chunk = %hash, from = %peer, "Pull failed(timeout):");
             }
         }
     });
