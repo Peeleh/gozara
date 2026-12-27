@@ -2,7 +2,7 @@ services:
   postgres:
     image: bitnamisecure/postgresql:latest
     environment:
-      - POSTGRES_PASSWORD=postgrespassword
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_USER=postgres
       - POSTGRES_DB=postgres
     volumes:
@@ -39,7 +39,7 @@ services:
     environment:
       - RUST_LOG=${RUST_LOG:-info}
       - SEED=1
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node1
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/node1
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
       - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.11
@@ -55,7 +55,7 @@ services:
     extends: node1
     environment:
       - SEED=2
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node2
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/node2
       - EXTERNAL_IP_ADDR=100.64.0.12
     networks: { lab: { ipv4_address: 100.64.0.12 } }
 
@@ -63,7 +63,7 @@ services:
     extends: node1
     environment:
       - SEED=3
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node3
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/node3
       - EXTERNAL_IP_ADDR=100.64.0.13
     networks: { lab: { ipv4_address: 100.64.0.13 } }
 
@@ -71,7 +71,7 @@ services:
     extends: node1
     environment:
       - SEED=4
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node4
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/node4
       - EXTERNAL_IP_ADDR=100.64.0.14
     networks: { lab: { ipv4_address: 100.64.0.14 } }
 
@@ -79,7 +79,7 @@ services:
     extends: node1
     environment:
       - SEED=5
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/node5
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/node5
       - EXTERNAL_IP_ADDR=100.64.0.15
     networks: { lab: { ipv4_address: 100.64.0.15 } }
 
@@ -96,7 +96,7 @@ services:
     environment:
       - RUST_LOG=${RUST_LOG:-info}
       - SEED=6
-      - DATABASE_URL=postgresql://postgres:postgrespassword@postgres:5432/portal
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/portal
       - BOOTNODE_PEER_ID=${BOOTNODE_PEER_ID}
       - BOOTNODE_IP_ADDR=100.64.0.10
       - EXTERNAL_IP_ADDR=100.64.0.20
@@ -110,6 +110,22 @@ services:
       - "127.0.0.1:20280:20280"
     networks: { lab: { ipv4_address: 100.64.0.20 } }
     command: ["portal"]
+
+  portal_fetch:
+    extends: portal
+    environment:
+      - SEED=7
+      - DATABASE_URL=${DATABASE_URL_PREFIX}/portal_fetch
+      - EXTERNAL_IP_ADDR=100.64.0.21
+      - EXTERNAL_PORT=20201
+      - PORTAL_BRIDGE_ADDRESS=0.0.0.0:20280
+      - PORTAL_STORAGE_CAPACITY=10
+      - PORTAL_STORAGE_PATH=/data/.gozara/blobs
+      - PORTAL_DOWNLOAD_ALLOWANCE=32
+      - PORTAL_UPLOAD_ALLOWANCE=20
+    ports: !override
+      - "127.0.0.1:20281:20280"
+    networks: { lab: { ipv4_address: 100.64.0.21 } }
 
 volumes:
   pgdata:

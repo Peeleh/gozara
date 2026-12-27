@@ -34,7 +34,7 @@ RUN groupadd --system --gid 10001 app \
     && mkdir /home/app /data \
     && chown app:app /home/app /data
 
-COPY --from=builder --chown=app:app /out/ /home/app
+COPY --from=builder --chown=app:app /out/ /home/app/
 
 ENV PATH="/home/app:${PATH}"
 ENV RUST_LOG=info
