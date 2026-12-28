@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS(SELECT 1 FROM node_chunks WHERE hash = $1) AS \"exists!:bool\"",
+  "query": "\n            SELECT EXISTS (\n                SELECT 1 FROM node_chunks WHERE hash = $1\n            ) AS \"exists!:bool\"",
   "describe": {
     "columns": [
       {
@@ -18,5 +18,5 @@
       null
     ]
   },
-  "hash": "43909510845979048bb28a1bbce7623ad305fcbcf204666657051ebe3cd4407a"
+  "hash": "3df7da4637c007c08231434af40d8e4cbdccbb0f1fb2bbd8d918bd3a84e1bbb6"
 }

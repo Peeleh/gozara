@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n               id\n            FROM node_chunk_requests\n            WHERE chunk_hash = $1 AND peer_id = $2\n            ORDER BY id DESC LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3247abc9c1014b60c1c252806361b16c3b4fee641e5e3535972b50d176efba74"
+}

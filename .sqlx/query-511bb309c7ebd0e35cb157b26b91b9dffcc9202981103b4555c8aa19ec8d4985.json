@@ -8,12 +8,12 @@
         "name": "status: BlobStatus",
         "type_info": {
           "Custom": {
-            "name": "status",
+            "name": "blob_status",
             "kind": {
               "Enum": [
                 "gathering",
                 "distributing",
-                "published",
+                "finished",
                 "failed"
               ]
             }

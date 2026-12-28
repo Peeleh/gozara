@@ -8,12 +8,12 @@
         "Text",
         {
           "Custom": {
-            "name": "status",
+            "name": "blob_status",
             "kind": {
               "Enum": [
                 "gathering",
                 "distributing",
-                "published",
+                "finished",
                 "failed"
               ]
             }

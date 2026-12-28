@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE node_chunk_requests\n            SET\n                status = $1,\n                completed_at = NOW()\n            WHERE id = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "request_status",
+            "kind": {
+              "Enum": [
+                "pending",
+                "finished",
+                "failed"
+              ]
+            }
+          }
+        },
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db06e0250f3b5704cc8108f5a88df2c2a9cc1a78e72633d3a56ae30572f35bdc"
+}

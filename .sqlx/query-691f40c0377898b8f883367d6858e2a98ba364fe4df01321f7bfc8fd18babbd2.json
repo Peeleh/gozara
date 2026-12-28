@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO node_chunk_requests (\n                    chunk_hash,\n                    peer_id\n                )\n                VALUES($1, $2)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "691f40c0377898b8f883367d6858e2a98ba364fe4df01321f7bfc8fd18babbd2"
+}

@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 use eyre::{eyre, Result};
-use tracing::{info, warn, debug};
+use tracing::{info, warn};
 use tokio::{
     sync::{mpsc, oneshot, Semaphore},
     time::{Duration, interval},
@@ -27,6 +27,14 @@ use peyk::{
     protocol::CHUNK_SIZE,
     FromSwarm, ToSwarm,
 };
+
+#[derive(sqlx::Type, Debug, Clone)]
+#[sqlx(type_name = "request_status", rename_all = "lowercase")]
+enum RequestStatus {
+    Pending,
+    Finished,
+    Failed,
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -70,7 +78,7 @@ impl State {
         {
             Ok(result) => result.count.unwrap_or_default(),
             Err(e) => {
-                warn!(error = %e, "Failed to fetch total number of existing chunks from the DB:");
+                warn!(%e, "Failed to fetch total number of existing chunks from the DB:");
                 0i64
             }
         };
@@ -105,7 +113,7 @@ impl State {
         for hash in to_be_deleted_chunks.iter() {
             let chunk_path = self.storage_path.as_path().join(hash);
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                debug!(file = %chunk_path.display(), error = %e, "Deletion failed.");
+                warn!(file = %chunk_path.display(), error = %e, "Deletion failed.");
             }
         }
         // todo: check for any dangling permits
@@ -129,7 +137,10 @@ impl State {
         hash: &str
     ) -> Result<bool> {
         let exists = sqlx::query_scalar!(
-            r#"SELECT EXISTS(SELECT 1 FROM node_chunks WHERE hash = $1) AS "exists!:bool""#,
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM node_chunks WHERE hash = $1
+            ) AS "exists!:bool""#,
             hash
         )
         .fetch_one(&self.db_pool)
@@ -144,7 +155,7 @@ impl State {
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
-        warn!(chunk = %hash, from = %from, "Incoming pull request.");
+        info!(chunk = %hash, %from, "Incoming pull request:");
         let Ok(permit) = self
             .upload_permit
             .clone()
@@ -159,7 +170,7 @@ impl State {
             Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
-                debug!(error = %e, "DB error.");
+                warn!(%e, "DB error:");
                 return
             }
         };
@@ -174,8 +185,22 @@ impl State {
                 permit
             }
         )).is_ok() {
-            warn!("Chunk upload is initiated.");
-            // todo: accounting flow
+            info!("Chunk upload is initiated.");
+            if let Err(e) = sqlx::query!(
+                r#"
+                INSERT INTO node_chunk_requests (
+                    chunk_hash,
+                    peer_id
+                )
+                VALUES($1, $2)
+                "#,
+                hash.to_string(),
+                from.to_string()
+            )
+            .execute(&self.db_pool)
+            .await {
+                warn!(%e, "DB insert failed(node_chunk_requests):");
+            }
         }
     }
 
@@ -185,12 +210,78 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
-        if !succeeded {
-            warn!(chunk = %hash, to = %peer, "Push failed.");
+        let request_status = if succeeded { RequestStatus::Finished } else { RequestStatus::Failed };
+        let fetch_result = match sqlx::query!(
+            r#"
+            SELECT
+               id
+            FROM node_chunk_requests
+            WHERE chunk_hash = $1 AND peer_id = $2
+            ORDER BY id DESC LIMIT 1
+            "#,
+            hash.to_string(),
+            peer.to_string()
+        )
+        .fetch_optional(&self.db_pool)
+        .await {
+            Ok(Some(row)) => Some(row.id),
+            Ok(None) => None,
+            Err(e) => {
+                warn!(chunk = %hash, to = %peer, error = %e,
+                    "Failed to fetch request id from the DB:"
+                );
+                None
+            }
+        };
+        let Some(request_id) = fetch_result else {
+            // just insert the completion event
+            warn!(chunk = %hash, to = %peer, "No request_id for the pull request:");
+            let db_updated = match sqlx::query!(
+                r#"
+                INSERT INTO node_chunk_requests (
+                    chunk_hash,
+                    peer_id,
+                    status
+                )
+                VALUES($1, $2, $3)
+                "#,
+                hash.to_string(),
+                peer.to_string(),
+                request_status as RequestStatus
+            )
+            .execute(&self.db_pool)
+            .await {
+                Ok(_) => true,
+                Err(e) => {
+                    warn!(%e, "DB insert failed(node_chunk_requests):");
+                    false
+                }
+            };
+            info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Push finished:");
             return
-        }
-        info!(chunk = %hash, to = %peer, "Push succeeded.");
-        // todo: accounting flow
+        };
+        let db_updated = match sqlx::query!(
+            r#"
+            UPDATE node_chunk_requests
+            SET
+                status = $1,
+                completed_at = NOW()
+            WHERE id = $2
+            "#,
+            request_status as RequestStatus,
+            &request_id,
+        )
+        .execute(&self.db_pool)
+        .await {
+            Ok(result) => {
+                result.rows_affected() > 0
+            }
+            Err(e) => {
+                warn!(%e, "DB update failed(request accounting):");
+                false
+            }
+        };
+        info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Push finished:");
     }
 
     async fn handle_incoming_push_request(
@@ -240,20 +331,24 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
-        debug!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished:");
+        info!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished:");
         if !succeeded {
             return
         }
         if let Err(e) = sqlx::query!(
-            r#"INSERT INTO node_chunks(hash) VALUES($1)"#,
+            r#"
+            INSERT INTO node_chunks (
+                hash
+            )
+            VALUES ($1)"#,
             hash.to_string(),
         )
         .execute(&self.db_pool)
         .await {
-            warn!(error = %e, "DB insert failed:");
+            warn!(%e, "DB insert failed:");
             let chunk_path = self.storage_path.as_path().join(hash.to_hex().to_string());
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                warn!(error = %e, "Failed to delete the `DB insert failed` file:");
+                warn!(%e, "Failed to delete the `DB insert failed` file:");
             }
             return
         }
@@ -321,7 +416,7 @@ pub async fn run(
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => {
-                    info!("shutdown request.");
+                    info!("Received shutdown request, shutting down...");
                     break
                 },
                 _ = timer_cleanup.tick() => {
