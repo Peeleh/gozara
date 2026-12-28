@@ -82,13 +82,13 @@ impl State {
                 0i64
             }
         };
-        const CHUNK_SIZE_IN_MIB: usize = CHUNK_SIZE.div_ceil(1_048_576usize);
-        let rem_storage_capacity_in_chunks =
-            (config.storage_capacity * 1024)
-                .div_ceil(CHUNK_SIZE_IN_MIB as u32)
-                .checked_sub(filled_slots as u32)
-                .unwrap_or(256u32); // 1GiB
-        info!(%CHUNK_SIZE_IN_MIB, "Can store up to {rem_storage_capacity_in_chunks} chunks.");
+        const ONE_MIB: usize = 1_048_576;
+        const CHUNK_SIZE_IN_MIB: u32 = CHUNK_SIZE.div_ceil(ONE_MIB) as u32;
+        let rem_storage_capacity_in_chunks = (config.storage_capacity * 1024u32)
+            .div_ceil(CHUNK_SIZE_IN_MIB)
+            .checked_sub(filled_slots as u32)
+            .expect("Storage capacity should be known");
+        info!(%CHUNK_SIZE_IN_MIB, "Can store up to {rem_storage_capacity_in_chunks} chunk:");
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
