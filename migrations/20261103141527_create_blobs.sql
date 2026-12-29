@@ -31,7 +31,7 @@ CREATE TABLE node_chunk_requests (
     peer_id TEXT NOT NULL,
     status request_status NOT NULL DEFAULT 'pending',
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ,
 
     CONSTRAINT fk_node_chunk_requests_chunk
         FOREIGN KEY(chunk_hash)

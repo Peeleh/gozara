@@ -206,7 +206,7 @@ impl State {
                 permit
             }
         )).is_ok() {
-            info!("Chunk upload is initiated.");
+            info!(chunk = %hash, to = %from, "Upload is initiated:");
             if let Err(e) = sqlx::query!(
                 r#"
                 INSERT INTO node_chunk_requests (
@@ -278,7 +278,7 @@ impl State {
                     false
                 }
             };
-            info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Push finished:");
+            info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Upload is finished:");
             return
         };
         let db_updated = match sqlx::query!(
@@ -302,7 +302,7 @@ impl State {
                 false
             }
         };
-        info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Push finished:");
+        info!(chunk = %hash, to = %peer, %succeeded, %db_updated, "Upload is finished:");
     }
 
     async fn handle_incoming_push_request(

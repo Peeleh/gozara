@@ -93,10 +93,11 @@ impl State {
         blob_transfer_control: Control,
         tx_transfer_outcome: mpsc::Sender<TransferOutcome>
     ) -> Self {
+        let storage_cap = config.storage_capacity * 1024;
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
-            storage_permit: Arc::new(Semaphore::new(config.storage_capacity as usize * 1000usize)),
+            storage_permit: Arc::new(Semaphore::new(storage_cap as usize)),
             remote_blob: None,
             local_blob: None,
             storage_provider_hints: HashMap::new(),
