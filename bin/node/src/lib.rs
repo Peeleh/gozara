@@ -3,9 +3,12 @@ use std::{
     sync::Arc,
 };
 use eyre::{eyre, Result};
-use tracing::{info, warn};
+use tracing::{info, warn, debug};
 use tokio::{
-    sync::{mpsc, oneshot, Semaphore},
+    sync::{
+        mpsc, oneshot,
+        Semaphore, OwnedSemaphorePermit
+    },
     time::{Duration, interval},
 };
 use tokio_util::sync::CancellationToken;
@@ -54,6 +57,7 @@ struct State {
     storage_path: PathBuf,
     // in #chunks
     storage_permit: Arc<Semaphore>,
+    acquired_storage_permit: OwnedSemaphorePermit,
 
     tx_to_swarm: mpsc::Sender<ToSwarm>,
 
@@ -72,27 +76,29 @@ impl State {
         blob_transfer_control: Control,
     ) -> Self {
         // seed storage permit
-        let filled_slots = match sqlx::query!(r#"SELECT COUNT(*) FROM node_chunks"#)
+        let num_chunks = match sqlx::query!(r#"SELECT COUNT(*) FROM node_chunks"#)
             .fetch_one(&db_pool)
             .await
         {
             Ok(result) => result.count.unwrap_or_default(),
-            Err(e) => {
-                warn!(%e, "Failed to fetch total number of existing chunks from the DB:");
-                0i64
-            }
+            Err(e) => panic!("Failed to fetch the count of saved chunks from the DB: {e:?}")
         };
-        const ONE_MIB: usize = 1_048_576;
-        const CHUNK_SIZE_IN_MIB: u32 = CHUNK_SIZE.div_ceil(ONE_MIB) as u32;
-        let rem_storage_capacity_in_chunks = (config.storage_capacity * 1024u32)
-            .div_ceil(CHUNK_SIZE_IN_MIB)
-            .checked_sub(filled_slots as u32)
-            .expect("Storage capacity should be known");
-        info!(%CHUNK_SIZE_IN_MIB, "Can store up to {rem_storage_capacity_in_chunks} chunk:");
+        const CHUNK_SIZE_IN_MIB: u32 = {
+            const ONE_MIB: usize = 1_048_576;
+            CHUNK_SIZE.div_ceil(ONE_MIB) as u32
+        };
+        let storage_capacity_in_chunks =
+            (config.storage_capacity * 1024u32).div_ceil(CHUNK_SIZE_IN_MIB) as usize;
+        let storage_permit = Arc::new(Semaphore::new(storage_capacity_in_chunks));
+        let acquired_storage_permit = storage_permit
+            .clone()
+            .try_acquire_many_owned(num_chunks as u32)
+            .expect("Saved chunk permits should be deducted from the total storage permits");
         State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
-            storage_permit: Arc::new(Semaphore::new(rem_storage_capacity_in_chunks as usize)),
+            storage_permit,
+            acquired_storage_permit,
             tx_to_swarm,
             blob_transfer_control,
             download_permit: Arc::new(Semaphore::new(config.download_allowance as usize)),
@@ -100,8 +106,8 @@ impl State {
         }
     }
 
-    async fn delete_old_chunks(&self) -> Result<()> {
-        let to_be_deleted_chunks = sqlx::query_scalar!(
+    async fn delete_old_chunks(&mut self) {
+        let query_result = sqlx::query_scalar!(
             r#"
             DELETE FROM node_chunks
             WHERE created_at < NOW() - INTERVAL '1 hour'
@@ -109,16 +115,29 @@ impl State {
             "#
         )
             .fetch_all(&self.db_pool)
-            .await?;
-        for hash in to_be_deleted_chunks.iter() {
-            let chunk_path = self.storage_path.as_path().join(hash);
-            if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                warn!(file = %chunk_path.display(), error = %e, "Deletion failed.");
+            .await;
+        let stale_chunks = match query_result {
+            Ok(hash_list) => hash_list,
+            Err(e) => {
+                warn!(error = ?e, "Failed to delete stale chunks from the DB:");
+                return
             }
+        };
+        let mut num_removed = 0;
+        for hash in stale_chunks.iter() {
+            let chunk_path = self.storage_path.as_path().join(hash);
+            match tokio::fs::remove_file(&chunk_path).await {
+                Ok(_) => num_removed += 1,
+                Err(e) => warn!(path = %chunk_path.display(), error = ?e, "File deletion failed:")
+            };
         }
-        // todo: check for any dangling permits
-
-        Ok(())
+        if let Some(stale_permits) = self.acquired_storage_permit.split(num_removed) {
+            info!(num = %stale_permits.num_permits(),
+                "Storage claimed back. Stale chunks removed:"
+            );
+        } else {
+            debug!("No stale chunks to remove.");
+        }
     }
 
     /// gossip storage availability
@@ -170,7 +189,9 @@ impl State {
             Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
-                warn!(%e, "DB error:");
+                warn!(chunk = %hash, %e,
+                    "Failed to check chunk's existance on the DB(incoming pull request):"
+                );
                 return
             }
         };
@@ -227,7 +248,7 @@ impl State {
             Ok(Some(row)) => Some(row.id),
             Ok(None) => None,
             Err(e) => {
-                warn!(chunk = %hash, to = %peer, error = %e,
+                warn!(chunk = %hash, to = %peer, error = ?e,
                     "Failed to fetch request id from the DB:"
                 );
                 None
@@ -253,7 +274,7 @@ impl State {
             .await {
                 Ok(_) => true,
                 Err(e) => {
-                    warn!(%e, "DB insert failed(node_chunk_requests):");
+                    warn!(error = ?e, "DB insert failed(node_chunk_requests):");
                     false
                 }
             };
@@ -277,7 +298,7 @@ impl State {
                 result.rows_affected() > 0
             }
             Err(e) => {
-                warn!(%e, "DB update failed(request accounting):");
+                warn!(error = ?e, "DB update failed(request accounting):");
                 false
             }
         };
@@ -285,18 +306,27 @@ impl State {
     }
 
     async fn handle_incoming_push_request(
-        &self,
+        &mut self,
         from: PeerId,
         hash: Hash,
         reply_tx: oneshot::Sender<Option<TransferPermit>>
     ) {
         info!(chunk = %hash, %from, "Incoming push request:");
-        let Ok(permit) = self
+        let Ok(storage_permit) = self
+            .storage_permit
+            .clone()
+            .try_acquire_owned()
+        else {
+            warn!("Could not obtain storage permit.");
+            let _ = reply_tx.send(None);
+            return
+        };
+        let Ok(download_permit) = self
             .download_permit
             .clone()
             .try_acquire_owned()
         else {
-            warn!("Could not obtain a download permit.");
+            warn!("Could not obtain download permit.");
             let _ = reply_tx.send(None);
             return
         };
@@ -305,7 +335,9 @@ impl State {
             Ok(ex) => ex,
             Err(e) => {
                 let _ = reply_tx.send(None);
-                warn!(error = %e, "DB error.");
+                warn!(chunk = %hash, error = ?e,
+                    "Failed to check chunk's existance on the DB(incoming push request):"
+                );
                 return
             }
         };
@@ -317,50 +349,63 @@ impl State {
         if reply_tx.send(Some(
             TransferPermit {
                 path: self.storage_path.as_path().join(&hash_str),
-                permit
+                permit: download_permit
             }
         )).is_ok() {
+            self.acquired_storage_permit.merge(storage_permit);
             info!("Chunk download is initiated.");
             // todo: accounting flow
         }
     }
 
     async fn handle_incoming_push_outcome(
-        &self,
+        &mut self,
         peer: PeerId,
         hash: Hash,
         succeeded: bool
     ) {
-        info!(chunk = %hash, from = %peer, succeeded = %succeeded, "Pull is finished:");
-        if !succeeded {
-            return
-        }
-        if let Err(e) = sqlx::query!(
-            r#"
-            INSERT INTO node_chunks (
-                hash
-            )
-            VALUES ($1)"#,
-            hash.to_string(),
-        )
-        .execute(&self.db_pool)
-        .await {
-            warn!(%e, "DB insert failed:");
-            let chunk_path = self.storage_path.as_path().join(hash.to_hex().to_string());
+        let hash_str = hash.to_string();
+        let mut toss_chunk = async || {
+            // reclaim storage and release the permit
+            let chunk_path = self.storage_path.as_path().join(&hash_str);
             if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-                warn!(%e, "Failed to delete the `DB insert failed` file:");
+                warn!(path = %chunk_path.display(), error = ?e, "Failed to delete the chunk file:");
+            } else {
+                if self.acquired_storage_permit.split(1).is_none() {
+                    warn!("Failed to release the storage permit.");
+                }
+                info!(path = %chunk_path.display(), "Deleted the chunk file:");
             }
-            return
+        };
+
+        if succeeded {
+            if let Err(e) = sqlx::query!(
+                r#"
+                INSERT INTO node_chunks (
+                    hash
+                )
+                VALUES ($1)"#,
+                &hash_str,
+            )
+            .execute(&self.db_pool)
+            .await {
+                warn!(chunk = %hash, error = ?e, "DB insert failed(downloaded chunk):");
+                toss_chunk().await;
+            } else {
+                info!(chunk = %hash, from = %peer, "Chunk is downloaded and saved to disk.");
+            }
+        } else {
+            warn!(chunk = %hash, from = %peer, "Download failed:");
+            toss_chunk().await;
         }
-        info!("Chunk is saved to disk.");
     }
 
     async fn handle_outgoing_transfer_outcome(
         &self,
-        peer: PeerId,
-        hash: Hash,
-        direction: Direction,
-        succeeded: bool
+        _peer: PeerId,
+        _hash: Hash,
+        _direction: Direction,
+        _succeeded: bool
     ) {
         // todo
     }
@@ -402,13 +447,14 @@ pub async fn run(
             eyre!("Failed to create the chunk storage dir({}): {:?}", config.storage_path, e)
         )
     }
-    let state = State::new(
+    let mut state = State::new(
         config,
         db_pool,
         tx_to_swarm,
         blob_transfer_control,
     ).await;
-
+    state.delete_old_chunks().await;
+    info!("Can store up to `{}` chunks.", state.storage_permit.available_permits());
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
     state.would_store();
@@ -420,7 +466,7 @@ pub async fn run(
                     break
                 },
                 _ = timer_cleanup.tick() => {
-                    let _ = state.delete_old_chunks().await;
+                    state.delete_old_chunks().await;
                 },
                 _ = timer_maintenance.tick() => {
                     state.would_store();
