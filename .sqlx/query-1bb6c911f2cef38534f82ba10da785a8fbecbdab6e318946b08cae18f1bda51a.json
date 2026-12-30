@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n               id\n            FROM node_chunk_requests\n            WHERE chunk_hash = $1 AND peer_id = $2 AND status = 'pending'\n            ORDER BY id DESC LIMIT 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1bb6c911f2cef38534f82ba10da785a8fbecbdab6e318946b08cae18f1bda51a"
+}

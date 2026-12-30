@@ -246,7 +246,7 @@ impl State {
             SELECT
                id
             FROM node_chunk_requests
-            WHERE chunk_hash = $1 AND peer_id = $2
+            WHERE chunk_hash = $1 AND peer_id = $2 AND status = 'pending'
             ORDER BY id DESC LIMIT 1
             "#,
             &hash_str,
@@ -269,9 +269,10 @@ impl State {
                 INSERT INTO node_chunk_requests (
                     chunk_hash,
                     peer_id,
-                    status
+                    status,
+                    completed_at
                 )
-                VALUES($1, $2, $3)
+                VALUES($1, $2, $3, NOW())
                 "#,
                 &hash_str,
                 &to_str,

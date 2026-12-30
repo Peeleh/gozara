@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                INSERT INTO node_chunk_requests (\n                    chunk_hash,\n                    peer_id,\n                    status\n                )\n                VALUES($1, $2, $3)\n                ",
+  "query": "\n                INSERT INTO node_chunk_requests (\n                    chunk_hash,\n                    peer_id,\n                    status,\n                    completed_at\n                )\n                VALUES($1, $2, $3, NOW())\n                ",
   "describe": {
     "columns": [],
     "parameters": {
@@ -23,5 +23,5 @@
     },
     "nullable": []
   },
-  "hash": "23b91d80660f24eb157b01ee971f69b82a9dfe54ae57dca19c552c1b12445b99"
+  "hash": "3fa885aa5de5f9df1ba7ee4773b9117b4d7059448f9fdc85ec5d34f929592f88"
 }
