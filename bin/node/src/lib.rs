@@ -89,9 +89,7 @@ impl State {
         let num_chunks = sqlx::query!(r#"SELECT COUNT(*) FROM node_chunks"#)
             .fetch_one(&db_pool)
             .await
-            .and_then(|query_result|
-                Ok(query_result.count.unwrap_or_default())
-            )?;
+            .map(|query_result| query_result.count.unwrap_or_default())?;
         const CHUNK_SIZE_IN_MIB: u32 = {
             const ONE_MIB: usize = 1 << 20;
             (CHUNK_SIZE / ONE_MIB) as u32
@@ -101,7 +99,8 @@ impl State {
         let storage_allowance = Arc::new(Semaphore::new(storage_capacity_in_chunks));
         let acquired_storage_permit = storage_allowance
             .clone()
-            .try_acquire_many_owned(num_chunks as u32)?;
+            .try_acquire_many_owned(num_chunks as u32)
+            .map_err(|e| eyre!("No storage space is available :{e:?}"))?;
         Ok(State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
@@ -132,19 +131,19 @@ impl State {
                 return
             }
         };
-        let mut num_removed = 0;
         for hash in stale_chunks.iter() {
             let chunk_path = self.storage_path.join(hash);
-            match tokio::fs::remove_file(&chunk_path).await {
-                Ok(_) => num_removed += 1,
-                Err(e) => warn!(path = %chunk_path.display(), error = ?e, "File deletion failed")
-            };
+            self.delete_chunk_file(&hash).await;
         }
-        if self.acquired_storage_permit.split(num_removed).is_some() {
-            if num_removed > 0 {
-                info!(num = %num_removed, "Stale chunks removed");
-            }
-        }
+        let num_stale_chunks = stale_chunks.len();
+        let num_permits_released = self
+            .acquired_storage_permit
+            .split(num_stale_chunks)
+            .map(|released_permits| released_permits.num_permits())
+            .unwrap_or_default();
+        info!(stale_permits = %num_stale_chunks, released = %num_permits_released,
+            "Storage permits released"
+        );
     }
 
     /// gossip storage availability
@@ -191,7 +190,7 @@ impl State {
             let _ = reply_tx.send(None);
             return
         };
-        let hash_str = hash.to_hex().to_string();
+        let hash_str = hash.to_string();
         let chunk_exists = match self.chunk_exists(&hash_str).await {
             Ok(ex) => ex,
             Err(e) => {
@@ -298,7 +297,7 @@ impl State {
             WHERE id = $2
             "#,
             request_status as RequestStatus,
-            &request_id,
+            request_id,
         )
         .execute(&self.db_pool)
         .await {
@@ -349,7 +348,7 @@ impl State {
             Err(e) => {
                 let _ = reply_tx.send(None);
                 warn!(chunk = %hash, error = ?e,
-                    "Failed to check chunk's existance on the DB(incoming push request)"
+                    "Failed to check chunk's existence on the DB(incoming push request)"
                 );
                 return
             }
@@ -488,7 +487,7 @@ pub async fn run(
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => {
-                    info!("Received shutdown request, shutting down..");
+                    info!("Received shutdown request, shutting down...");
                     break
                 },
                 _ = timer_cleanup.tick() => {
