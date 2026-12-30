@@ -28,7 +28,7 @@ async fn init(
             shutdown.cancel();
             match r {
                 Ok(_) => {
-                    info!("Swarm task exited.");
+                    info!("Swarm task exited");
                     Ok(())
                 },
                 Err(e) => Err(eyre!("Swarm task panicked: {e:?}"))
@@ -39,7 +39,7 @@ async fn init(
             shutdown.cancel();
             match r {
                 Ok(_) => {
-                    info!("Node task exited.");
+                    info!("Node task exited");
                     Ok(())
                 },
                 Err(e) => Err(eyre!("Node task panicked: {e:?}"))
