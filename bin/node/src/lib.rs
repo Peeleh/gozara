@@ -100,7 +100,13 @@ impl State {
         let acquired_storage_permit = storage_allowance
             .clone()
             .try_acquire_many_owned(num_chunks as u32)
-            .map_err(|e| eyre!("No storage space is available :{e:?}"))?;
+            .map_err(|e| eyre!("Stored chunks exceed capacity: {e:?}"))?;
+        info!(
+            free = %storage_allowance.available_permits(),
+            occupied = %acquired_storage_permit.num_permits(),
+            "Storage capacity summary"
+        );
+
         Ok(State {
             db_pool,
             storage_path: PathBuf::from(config.storage_path),
@@ -131,9 +137,8 @@ impl State {
                 return
             }
         };
-        for hash in stale_chunks.iter() {
-            let chunk_path = self.storage_path.join(hash);
-            self.delete_chunk_file(&hash).await;
+        for hash_str in stale_chunks.iter() {
+            self.delete_chunk_file(hash_str).await;
         }
         let num_stale_chunks = stale_chunks.len();
         let num_permits_released = self
@@ -342,7 +347,7 @@ impl State {
             let _ = reply_tx.send(None);
             return
         };
-        let hash_str = hash.to_hex().to_string();
+        let hash_str = hash.to_string();
         let chunk_exists = match self.chunk_exists(&hash_str).await {
             Ok(ex) => ex,
             Err(e) => {
@@ -388,21 +393,23 @@ impl State {
         hash: Hash,
         succeeded: bool
     ) {
-        let hash_str = hash.to_string();
-        let Some(PushRequestContext { from: ex_peer, storage_permit }) = self
+        let Some(PushRequestContext { from: ex_peer, .. }) = self
             .push_requests
-            .remove(&hash)
+            .get(&hash)
         else {
-            warn!(chunk = %hash, %from, %succeeded, "Push outcome context is missing");
-            if succeeded {
-                // delete the orphaned file
-                self.delete_chunk_file(&hash_str).await;
-            }
+            warn!(chunk = %hash, %from, %succeeded, "Push request context is missing");
             return
         };
-        if from != ex_peer {
+        if from != *ex_peer {
             warn!(expected = %ex_peer, actual = %from, "Received push outcome but peers mismatch");
+            return
         }
+
+        let PushRequestContext { from: ex_peer, storage_permit } = self
+            .push_requests
+            .remove(&hash)
+            .unwrap();
+        let hash_str = hash.to_string();
         if succeeded {
             if let Err(e) = sqlx::query!(
                 r#"
@@ -480,7 +487,6 @@ pub async fn run(
         tx_to_swarm,
         blob_transfer_control,
     ).await?;
-    info!("Can store up to `{}` chunks", state.storage_allowance.available_permits());
     let mut timer_maintenance = interval(Duration::from_secs(10));
     let mut timer_cleanup = interval(Duration::from_secs(600));
     let jh = tokio::spawn(async move {
@@ -514,7 +520,7 @@ pub async fn run(
                 },
                 // incoming transfers
                 i = rx_incoming_transfer.recv() => match i {
-                    Some(IncomingTransfer { from, hash, direction, reply_tx }) =>  match direction {
+                    Some(IncomingTransfer { from, hash, direction, reply_tx }) => match direction {
                         Direction::Pull => {
                             state.handle_incoming_pull_request(from, hash, reply_tx).await;
                         }
@@ -546,7 +552,7 @@ pub async fn run(
                         }
                         TransferOutcome::Outgoing(
                             Outcome { peer, hash, direction, succeeded }
-                        ) =>  {
+                        ) => {
                             state.handle_outgoing_transfer_outcome(
                                 peer, hash, direction, succeeded
                             ).await;
