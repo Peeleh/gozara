@@ -129,7 +129,7 @@ async fn finish<W: AsyncWrite + Unpin>(
     direction: Direction
 ) {
     if let Err(e) = io.close().await {
-        warn!(%peer, error = %e, direction = ?direction, "Unclean close(finish):");
+        warn!(%peer, error = ?e, direction = ?direction, "Unclean close(finish)");
     }
 }
 
@@ -208,7 +208,7 @@ pub fn push(
                 })).await;
                 info!(chunk = %hash, to = %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Push finished:"
+                    "Push finished"
                 );
             }
             Ok(Err(e)) => {
@@ -218,9 +218,9 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, to = %peer, error = %e,
+                warn!(chunk = %hash, to = %peer, error = ?e,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Push failed:"
+                    "Push failed"
                 );
             }
             Err(_) => {
@@ -230,7 +230,7 @@ pub fn push(
                     direction: Direction::Push,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, to = %peer, "Push failed(timeout):");
+                warn!(chunk = %hash, to = %peer, "Push failed(timeout)");
             }
         }
     });
@@ -325,7 +325,7 @@ pub fn pull(
                 })).await;
                 info!(chunk = %hash, from = %peer,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Pull finished:"
+                    "Pull finished"
                 );
             }
             Ok(Err(e)) => {
@@ -335,9 +335,9 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, from = %peer, error = %e,
+                warn!(chunk = %hash, from = %peer, error = ?e,
                     duration = Instant::now().duration_since(onset).as_secs(),
-                    "Pull failed:"
+                    "Pull failed"
                 );
             }
             Err(_) => {
@@ -347,7 +347,7 @@ pub fn pull(
                     direction: Direction::Pull,
                     succeeded: false
                 })).await;
-                warn!(chunk = %hash, from = %peer, "Pull failed(timeout):");
+                warn!(chunk = %hash, from = %peer, "Pull failed(timeout)");
             }
         }
     });
@@ -370,15 +370,15 @@ async fn handle_incoming_push(
     let expected_hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
-            warn!(%peer, error = %e, "Incoming push failed(read_hash):");
+            warn!(%peer, error = ?e, "Incoming push failed(read_hash)");
             return Err(None)
         }
     };
     let len = match read_len(&mut stream, max_payload_len).await {
         Ok(l) => l,
         Err(e) => {
-            warn!(%peer, chunk = %expected_hash, error = %e,
-                "Incoming push failed(read_len):"
+            warn!(%peer, chunk = %expected_hash, error = ?e,
+                "Incoming push failed(read_len)"
             );
             return Err(Some(expected_hash))
         }
@@ -412,17 +412,17 @@ async fn handle_incoming_push(
         let reason = format!("integrity check failed (got {actual_hash})");
         let _ = write_rejection(&mut stream, &reason).await;
         warn!(expected = %expected_hash, actual = %actual_hash.to_hex(),
-            "Incoming push failed(hash mismatch):"
+            "Incoming push failed(hash mismatch)"
         );
         return Err(Some(expected_hash))
     }
     if let Err(e) = persist(temp_path, &push_permit.path){
-        warn!(peer = %peer, chunk = %expected_hash, error = %e, "Incoming push failed(persist):");
+        warn!(peer = %peer, chunk = %expected_hash, error = ?e, "Incoming push failed(persist)");
         return Err(Some(expected_hash))
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        warn!(peer = %peer, chunk = %expected_hash, error = %e,
-            "Incoming push failed(write tag[yes]):"
+        warn!(peer = %peer, chunk = %expected_hash, error = ?e,
+            "Incoming push failed(write tag[yes])"
         );
         return Err(Some(expected_hash))
     }
@@ -464,7 +464,7 @@ pub fn accept_pushes(
                         }
                     }
                     Err(_) => {
-                        warn!(%peer, "Incoming push failed(timeout):");
+                        warn!(%peer, "Incoming push failed(timeout)");
                         // todo: release the permit
                     }
                 }
@@ -481,7 +481,7 @@ async fn handle_incoming_pull(
     let hash = match read_hash(&mut stream).await {
         Ok(h) => h,
         Err(e) => {
-            warn!(%peer, error = %e, "Incoming pull failed(read_hash):");
+            warn!(%peer, error = ?e, "Incoming pull failed(read_hash)");
             return Err(None)
         }
     };
@@ -503,12 +503,12 @@ async fn handle_incoming_pull(
     let (file, len) = match open_for_send(&pull_permit.path).await {
         Ok((f, l)) => (f, l),
         Err(e) => {
-            warn!(%peer, error = %e, "Incoming pull failed(open_for_send):");
+            warn!(%peer, error = ?e, "Incoming pull failed(open_for_send)");
             return Err(Some(hash))
         }
     };
     if let Err(e) = stream.write_all(&[TAG_YES]).await {
-        warn!(%peer, error = %e, "Incoming pull failed(write tag[yes]):");
+        warn!(%peer, error = ?e, "Incoming pull failed(write tag[yes])");
         return Err(Some(hash))
     }
     if send_file(&mut stream, file, len).await.is_err() {
@@ -551,7 +551,7 @@ pub fn accept_pulls(
                         }
                     }
                     Err(_) => {
-                        warn!(%peer, "Incoming pull failed(timeout):");
+                        warn!(%peer, "Incoming pull failed(timeout)");
                         // todo: release the permit
                     }
                 }
