@@ -10,14 +10,14 @@ use tokio::{
         mpsc, oneshot,
         Semaphore, OwnedSemaphorePermit
     },
-    time::{Duration, interval},
+    time::{Instant, Duration, interval},
 };
 use tokio_util::sync::CancellationToken;
 use blake3::Hash;
 use libp2p::PeerId;
 use sqlx::{
     PgPool,
-    postgres::PgPoolOptions
+    postgres::PgPoolOptions,
 };
 use libp2p_stream::Control;
 use peyk::{
@@ -27,6 +27,7 @@ use peyk::{
         IncomingTransfer,
         PULL_PROTOCOL, PUSH_PROTOCOL,
         TransferPermit, TransferOutcome,
+        TIMEOUT_WINDOW,
     },
     protocol::CHUNK_SIZE,
     FromSwarm, ToSwarm,
@@ -55,6 +56,7 @@ enum RequestStatus {
 struct PushRequestContext {
     from: PeerId,
     storage_permit: OwnedSemaphorePermit,
+    created_at: Instant,
 }
 
 struct State {
@@ -100,10 +102,14 @@ impl State {
         let acquired_storage_permit = storage_allowance
             .clone()
             .try_acquire_many_owned(num_chunks as u32)
-            .map_err(|e| eyre!("Stored chunks exceed capacity: {e:?}"))?;
+            .map_err(|e| eyre!(
+                "Stored chunks exceed storage: capacity = {}, occupied = {}, error = {e:?}",
+                storage_allowance.available_permits(),
+                num_chunks
+            ))?;
         info!(
             free = %storage_allowance.available_permits(),
-            occupied = %acquired_storage_permit.num_permits(),
+            occupied = %num_chunks,
             "Storage capacity summary"
         );
 
@@ -118,6 +124,18 @@ impl State {
             download_allowance: Arc::new(Semaphore::new(config.download_allowance as usize)),
             upload_allowance: Arc::new(Semaphore::new(config.upload_allowance as usize)),
         })
+    }
+
+    async fn delete_chunk_file(
+        &self,
+        hash_str: &str
+    ) {
+        let chunk_path = self.storage_path.join(hash_str);
+        if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
+            warn!(path = %chunk_path.display(), error = ?e, "Failed to delete chunk file");
+        } else {
+            info!(path = %chunk_path.display(), "Chunk file was deleted");
+        }
     }
 
     async fn delete_stale_chunks(&mut self) {
@@ -140,15 +158,69 @@ impl State {
         for hash_str in stale_chunks.iter() {
             self.delete_chunk_file(hash_str).await;
         }
-        let num_stale_chunks = stale_chunks.len();
-        let num_permits_released = self
-            .acquired_storage_permit
-            .split(num_stale_chunks)
-            .map(|released_permits| released_permits.num_permits())
-            .unwrap_or_default();
-        info!(stale_permits = %num_stale_chunks, released = %num_permits_released,
-            "Storage permits released"
-        );
+        if let Some(_) = self.acquired_storage_permit.split(stale_chunks.len()) {
+            info!(stale_permits = %stale_chunks.len(), "Storage permits released");
+        } else {
+            warn!("No storage permits were released");
+        }
+    }
+
+    async fn record_chunk_to_db(
+        &self,
+        hash_str: &str,
+    ) -> Result<()> {
+        sqlx::query!(
+            r#"
+            INSERT INTO node_chunks (
+                hash
+            )
+            VALUES ($1)"#,
+            hash_str,
+        )
+        .execute(&self.db_pool)
+        .await?;
+        
+        Ok(())
+    }
+
+    async fn maintain_push_requests(&mut self) {
+        let now = Instant::now();
+        let expired_push_requests: Vec<_> = self
+            .push_requests
+            .extract_if(|_, pr_ctx|
+                now.duration_since(pr_ctx.created_at).as_secs() > 2 * TIMEOUT_WINDOW
+            )
+            .collect();
+        for (hash, pr_ctx) in expired_push_requests.into_iter() {
+            let hash_str = hash.to_string();
+            let chunk_path = self.storage_path.join(&hash_str);
+            match tokio::fs::try_exists(&chunk_path).await {
+                Ok(file_exists) => {
+                    if !file_exists {
+                        warn!(chunk = %hash, from = %pr_ctx.from, "Push request is expired");
+                        continue
+                    }
+                    if let Err(e) = self.record_chunk_to_db(&hash_str).await {
+                        warn!(chunk = %hash_str, error = ?e,
+                            "DB insert failed(expired chunk)"
+                        );
+                        self.delete_chunk_file(&hash_str).await;
+                    } else {
+                        self.acquired_storage_permit.merge(pr_ctx.storage_permit);
+                        info!(chunk = %hash_str, from = %pr_ctx.from,
+                            "Expired chunk is recovered"
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.delete_chunk_file(&hash_str).await;
+                    warn!(chunk = %hash, from = %pr_ctx.from, path = %chunk_path.display(),
+                        error = ?e,
+                        "Unable to check chunk file's existence so will drop its storage permit"
+                    );
+                }
+            }
+        }
     }
 
     /// gossip storage availability
@@ -157,8 +229,6 @@ impl State {
             if let Err(e) = self.tx_to_swarm.try_send(ToSwarm::WouldStore) {
                 warn!(error = ?e, "Failed to send `WouldStore` message to swarm");
             }
-        } else {
-            warn!("No permits to store");
         }
     }
 
@@ -369,21 +439,16 @@ impl State {
                 permit: download_permit
             }
         )).is_ok() {
-            self.push_requests.insert(hash, PushRequestContext { from, storage_permit });
+            self.push_requests.insert(
+                hash,
+                PushRequestContext {
+                    from,
+                    storage_permit,
+                    created_at: Instant::now()
+                }
+            );
             info!("Chunk download is initiated");
             // todo: accounting flow
-        }
-    }
-
-    async fn delete_chunk_file(
-        &self,
-        hash_str: &str
-    ) {
-        let chunk_path = self.storage_path.join(hash_str);
-        if let Err(e) = tokio::fs::remove_file(&chunk_path).await {
-            warn!(path = %chunk_path.display(), error = ?e, "Failed to delete chunk file");
-        } else {
-            info!(path = %chunk_path.display(), "Chunk file was deleted");
         }
     }
 
@@ -401,26 +466,19 @@ impl State {
             return
         };
         if from != *ex_peer {
-            warn!(expected = %ex_peer, actual = %from, "Received push outcome but peers mismatch");
+            warn!(chunk = %hash, expected = %ex_peer, actual = %from,
+                "Received push outcome but peers mismatch"
+            );
             return
         }
 
-        let PushRequestContext { from: ex_peer, storage_permit } = self
+        let PushRequestContext { storage_permit, .. } = self
             .push_requests
             .remove(&hash)
             .unwrap();
         let hash_str = hash.to_string();
         if succeeded {
-            if let Err(e) = sqlx::query!(
-                r#"
-                INSERT INTO node_chunks (
-                    hash
-                )
-                VALUES ($1)"#,
-                &hash_str,
-            )
-            .execute(&self.db_pool)
-            .await {
+            if let Err(e) = self.record_chunk_to_db(&hash_str).await {
                 warn!(chunk = %hash, error = ?e, "DB insert failed(downloaded chunk)");
                 self.delete_chunk_file(&hash_str).await;
             } else {
@@ -500,13 +558,14 @@ pub async fn run(
                     state.delete_stale_chunks().await;
                 },
                 _ = timer_maintenance.tick() => {
+                    state.maintain_push_requests().await;
                     state.would_store();
                 },
                 // swarm handlers
                 hm = rx_from_swarm.recv() => match hm {
                     Some(h_msg) => match h_msg {
                         // a gossip by storage providers
-                        FromSwarm::StorageHint(peer) => {
+                        FromSwarm::StorageHint(_peer) => {
                             // todo: replicate chunks
                         }
                         FromSwarm::Request { .. } => {}
